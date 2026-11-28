@@ -1056,6 +1056,38 @@ body {
   color: #8f7b71;
 }
 
+/* Custom Capybara PNG Artwork */
+.capy-art {
+  display: block;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
+}
+
+.capy-sleeping {
+  width: 120px;
+  height: auto;
+}
+
+.empty-library-card .capy-sleeping {
+  margin: 0 auto 6px;
+}
+
+.capy-peeking {
+  width: 52px;
+  height: auto;
+}
+
+.capy-money {
+  width: 144px;
+  height: auto;
+}
+
+.capy-cool {
+  width: 132px;
+  height: auto;
+}
+
 /* Toast */
 .toast {
   position: fixed;

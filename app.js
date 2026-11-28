@@ -1,7 +1,7 @@
 /**
  * Book Keeper (Spinda's Bookshelf App)
  * Clean-slate IndexedDB storage, GameScouter-style ZXing camera scanner (zoom: 2.0, no flash/moving bar),
- * and unified Title + ISBN Search.
+ * unified Title + ISBN Search, and PWA Service Worker registration.
  */
 
 // ============================================================================
@@ -560,7 +560,7 @@ class BookKeeperApp {
       });
     });
 
-    // Floating Camera Button: Return to CapyScanner & Auto-Start Camera (matches GameScouter)
+    // Floating Camera Button: Return to CapyScanner & Auto-Start Camera
     document.getElementById("btn-return-scanner").addEventListener("click", () => {
       this.navigate("scan");
       this.startCamera();
@@ -1383,8 +1383,12 @@ class BookKeeperApp {
   }
 }
 
-// Bootstrap Application
+// Bootstrap Application & Register PWA Service Worker
 window.addEventListener("DOMContentLoaded", () => {
   const app = new BookKeeperApp();
   app.init();
+
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
 });
