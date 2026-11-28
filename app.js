@@ -1,12 +1,9 @@
 /**
  * Book Keeper (Spinda's Bookshelf App)
  * Clean-slate IndexedDB storage, GameScouter-style ZXing camera scanner (zoom: 2.0, no flash/moving bar),
- * unified Title + ISBN Search, and PWA Service Worker registration.
+ * unified Title + ISBN Search, custom Capybara PNG illustrations, and PWA Service Worker registration.
  */
 
-// ============================================================================
-// 1. CONSTANTS & STORAGE CONFIG (NO DEFAULT BOOKS OR SHELVES)
-// ============================================================================
 const DB_NAME = "BookKeeperDB_Clean";
 const DB_VERSION = 1;
 const STORE_SHELVES = "shelves";
@@ -18,9 +15,6 @@ const DEFAULT_PREFS = {
   vibrateEnabled: true,
 };
 
-// ============================================================================
-// 2. INDEXEDDB STORAGE REPOSITORY
-// ============================================================================
 class ShelfRepository {
   constructor() {
     this.dbPromise = this.#open();
@@ -85,9 +79,6 @@ class ShelfRepository {
   }
 }
 
-// ============================================================================
-// 3. COZY SVG ILLUSTRATION FACTORY
-// ============================================================================
 const Artwork = {
   star(className) {
     return `<svg class="plaque-star ${className}" viewBox="0 0 24 24">
@@ -120,19 +111,8 @@ const Artwork = {
     </svg>`;
   },
 
-  headphoneCapybara() {
-    return `<svg viewBox="0 0 150 110" width="124" height="90">
-      <path d="M52 55 C82 36, 122 44, 142 74 C122 86, 86 84, 54 76 Z" fill="#EAE0D5" stroke="#2B211D" stroke-width="2"/>
-      <ellipse cx="76" cy="54" rx="28" ry="23" fill="#C99870" stroke="#2B211D" stroke-width="2"/>
-      <ellipse cx="52" cy="40" rx="6" ry="7" fill="#B5825A" stroke="#2B211D" stroke-width="2"/>
-      <path d="M56 34 C66 20, 92 22, 98 38" fill="none" stroke="#6E5A4F" stroke-width="4.5" stroke-linecap="round"/>
-      <rect x="64" y="34" width="13" height="17" rx="6" fill="#E6D5C3" stroke="#2B211D" stroke-width="2"/>
-      <circle cx="54" cy="52" r="2.2" fill="#2B211D"/>
-      <path d="M48 61 Q54 64 60 60" fill="none" stroke="#2B211D" stroke-width="1.8" stroke-linecap="round"/>
-      <path d="M54 70 Q76 78 96 68 L92 78 Q74 86 52 78 Z" fill="#8FB09A" stroke="#2B211D" stroke-width="2"/>
-      <polygon points="26,86 54,78 78,86 50,96" fill="#FFFDF9" stroke="#2B211D" stroke-width="2"/>
-      <line x1="54" y1="78" x2="50" y2="96" stroke="#2B211D" stroke-width="1.8"/>
-    </svg>`;
+  sleepyCapybara() {
+    return `<img src="./sleepyCapy.png" alt="Sleepy Capybara" class="capy-art capy-sleeping" />`;
   },
 
   pottedFlower() {
@@ -161,41 +141,15 @@ const Artwork = {
   },
 
   peekingCapybara() {
-    return `<svg viewBox="0 0 54 74" width="44" height="62">
-      <path d="M4 14 C24 8, 42 18, 40 38 C39 54, 24 64, 4 60 Z" fill="#E6B68E" stroke="#2B211D" stroke-width="2"/>
-      <circle cx="14" cy="14" r="5" fill="#D39F76" stroke="#2B211D" stroke-width="2"/>
-      <path d="M18 24 Q23 20 27 24" fill="none" stroke="#2B211D" stroke-width="2" stroke-linecap="round"/>
-      <ellipse cx="26" cy="31" rx="6" ry="5" fill="#D59E74"/>
-      <path d="M24 29 L26 32 L28 29" fill="none" stroke="#2B211D" stroke-width="1.8"/>
-      <ellipse cx="14" cy="44" rx="8" ry="5" fill="#E6B68E" stroke="#2B211D" stroke-width="2"/>
-    </svg>`;
+    return `<img src="./peekingCapy.png" alt="Peeking Capybara" class="capy-art capy-peeking" />`;
   },
 
-  cashCapybara() {
-    return `<svg viewBox="0 0 150 116" width="136" height="104">
-      <rect x="20" y="78" width="46" height="16" rx="2" fill="#82B366" stroke="#2B211D" stroke-width="2"/>
-      <rect x="82" y="78" width="46" height="16" rx="2" fill="#82B366" stroke="#2B211D" stroke-width="2"/>
-      <rect x="44" y="88" width="58" height="18" rx="2" fill="#97C97B" stroke="#2B211D" stroke-width="2"/>
-      <ellipse cx="74" cy="52" rx="28" ry="32" fill="#C9966B" stroke="#2B211D" stroke-width="2"/>
-      <path d="M46 28 L76 22 L74 32 L46 35 Z" fill="#1E1B1A"/>
-      <path d="M52 54 Q74 72 96 54" fill="none" stroke="#E8B931" stroke-width="3.5" stroke-dasharray="3 2"/>
-      <circle cx="74" cy="71" r="7" fill="#F7CE46" stroke="#2B211D" stroke-width="1.6"/>
-      <text x="74" y="75" text-anchor="middle" font-size="10" font-weight="bold" fill="#2B211D">$</text>
-      <path d="M22 36 L25 42 L31 45 L25 48 L22 54 L19 48 L13 45 L19 42 Z" fill="#F7CE46" stroke="#2B211D" stroke-width="1.4"/>
-      <path d="M124 40 L126 45 L131 47 L126 49 L124 54 L122 49 L117 47 L122 45 Z" fill="#F7CE46" stroke="#2B211D" stroke-width="1.4"/>
-    </svg>`;
+  moneyCapybara() {
+    return `<img src="./moneyCapy.png" alt="Money Capybara" class="capy-art capy-money" />`;
   },
 
-  coolJacketCapybara() {
-    return `<svg viewBox="0 0 140 132" width="124" height="118">
-      <ellipse cx="66" cy="56" rx="30" ry="36" fill="#C9966B" stroke="#2B211D" stroke-width="2"/>
-      <path d="M58 34 L94 26 L92 38 L58 42 Z" fill="#1E1B1A"/>
-      <path d="M36 62 C34 86, 42 104, 56 106 L86 106 C96 98, 96 76, 88 60 L74 68 L62 60 Z" fill="#2A2829" stroke="#2B211D" stroke-width="2"/>
-      <rect x="52" y="76" width="42" height="14" rx="7" fill="#C9966B" stroke="#2B211D" stroke-width="2"/>
-      <rect x="44" y="104" width="18" height="14" rx="6" fill="#C9966B" stroke="#2B211D" stroke-width="2"/>
-      <rect x="74" y="104" width="18" height="14" rx="6" fill="#C9966B" stroke="#2B211D" stroke-width="2"/>
-      <path d="M18 32 L21 38 L27 41 L21 44 L18 50 L15 44 L9 41 L15 38 Z" fill="#F7CE46" stroke="#2B211D" stroke-width="1.4"/>
-    </svg>`;
+  coolCapybara() {
+    return `<img src="./coolCapy.png" alt="Cool Capybara" class="capy-art capy-cool" />`;
   },
 
   blueBookFallback() {
@@ -209,9 +163,6 @@ const Artwork = {
   },
 };
 
-// ============================================================================
-// 4. IMAGE, ISBN & TITLE SEARCH UTILITIES
-// ============================================================================
 function normalizeIsbn(raw) {
   return String(raw || "").replace(/[^0-9Xx]/g, "").toUpperCase();
 }
@@ -334,9 +285,6 @@ async function searchBooksByTitle(query) {
   });
 }
 
-// ============================================================================
-// 5. MAIN CONTROLLER & DYNAMIC UI RENDERER
-// ============================================================================
 class BookKeeperApp {
   constructor() {
     this.repo = new ShelfRepository();
@@ -387,10 +335,10 @@ class BookKeeperApp {
   }
 
   #mountStaticIllustrations() {
-    document.getElementById("shelf-hero-mascot").innerHTML = Artwork.headphoneCapybara();
+    document.getElementById("shelf-hero-mascot").innerHTML = Artwork.sleepyCapybara();
     document.getElementById("peeking-capy-slot").innerHTML = Artwork.peekingCapybara();
-    document.getElementById("capy-cash-slot").innerHTML = Artwork.cashCapybara();
-    document.getElementById("capy-cool-slot").innerHTML = Artwork.coolJacketCapybara();
+    document.getElementById("capy-cash-slot").innerHTML = Artwork.moneyCapybara();
+    document.getElementById("capy-cool-slot").innerHTML = Artwork.coolCapybara();
 
     const widths = [3, 6, 2, 4, 8, 2, 5, 3, 7, 2, 4, 6, 2, 3, 7, 4, 2, 6, 3, 5, 2, 4, 7, 3, 5, 2, 6];
     document.getElementById("barcode-placeholder").innerHTML = widths
@@ -399,7 +347,6 @@ class BookKeeperApp {
   }
 
   #bindEvents() {
-    // Header & Drawers
     document.getElementById("header-title").addEventListener("click", () => this.navigate("library"));
     document.getElementById("btn-open-menu").addEventListener("click", () => this.openDrawer("left"));
     document.getElementById("btn-open-settings").addEventListener("click", () => this.openDrawer("right"));
@@ -407,7 +354,6 @@ class BookKeeperApp {
     document.getElementById("btn-close-right-drawer").addEventListener("click", () => this.closeDrawers());
     document.getElementById("drawer-backdrop").addEventListener("click", () => this.closeDrawers());
 
-    // Create Shelf Triggers
     document.getElementById("btn-library-new-shelf").addEventListener("click", () => this.promptCreateShelf());
     document.getElementById("btn-drawer-new-shelf").addEventListener("click", () => {
       this.closeDrawers();
@@ -422,7 +368,6 @@ class BookKeeperApp {
       this.navigate("scan");
     });
 
-    // Shelf Detail Controls
     const shelfSearch = document.getElementById("shelf-search-input");
     const clearShelfSearch = document.getElementById("btn-clear-shelf-search");
     shelfSearch.addEventListener("input", (e) => {
@@ -447,7 +392,6 @@ class BookKeeperApp {
       this.renderShelfDetail();
     });
 
-    // Master Search in Left Drawer
     const masterSearch = document.getElementById("master-search-input");
     const clearMasterSearch = document.getElementById("btn-clear-master-search");
     masterSearch.addEventListener("input", (e) => {
@@ -461,10 +405,8 @@ class BookKeeperApp {
       this.renderMasterSearch("");
     });
 
-    // CapyScanner Camera Toggle (GameScouter pattern)
     document.getElementById("btn-toggle-camera").addEventListener("click", () => this.toggleCamera());
 
-    // Unified Title & ISBN Search
     const lookupInput = document.getElementById("book-lookup-input");
     const clearLookupBtn = document.getElementById("btn-clear-lookup");
     lookupInput.addEventListener("input", () => {
@@ -481,7 +423,6 @@ class BookKeeperApp {
       this.handleBookLookup(lookupInput.value);
     });
 
-    // Manual Book Entry & Cover Compression
     document.getElementById("manual-cover-file").addEventListener("change", async (e) => {
       const file = e.target.files?.[0];
       if (!file) return;
@@ -518,7 +459,6 @@ class BookKeeperApp {
       this.openBookResult(book);
     });
 
-    // Result Screen Actions
     document.getElementById("btn-view-in-shelf").addEventListener("click", () => {
       const match = this.findBookLocation(this.state.activeBook);
       if (match) {
@@ -560,13 +500,11 @@ class BookKeeperApp {
       });
     });
 
-    // Floating Camera Button: Return to CapyScanner & Auto-Start Camera
     document.getElementById("btn-return-scanner").addEventListener("click", () => {
       this.navigate("scan");
       this.startCamera();
     });
 
-    // Settings Backup, Restore & Preferences
     document.getElementById("btn-export-full").addEventListener("click", () => this.exportJson(null));
     document.getElementById("btn-export-single").addEventListener("click", () => {
       const cat = document.getElementById("export-single-shelf-select").value;
@@ -606,9 +544,6 @@ class BookKeeperApp {
     });
   }
 
-  // --------------------------------------------------------------------------
-  // Navigation & Drawers
-  // --------------------------------------------------------------------------
   navigate(screen) {
     if (screen !== "scan" && this.state.isCameraActive) {
       this.stopCamera();
@@ -638,9 +573,6 @@ class BookKeeperApp {
     document.getElementById("right-drawer").classList.remove("is-open");
   }
 
-  // --------------------------------------------------------------------------
-  // Dynamic Rendering Methods
-  // --------------------------------------------------------------------------
   renderAll() {
     this.renderLibrary();
     this.renderShelfDetail();
@@ -688,7 +620,7 @@ class BookKeeperApp {
     if (categories.length === 0) {
       container.innerHTML = `
         <div class="empty-library-card">
-          ${Artwork.headphoneCapybara()}
+          ${Artwork.sleepyCapybara()}
           <h3>Your Bookshelf is Empty</h3>
           <p>Tap the <strong>+</strong> button below to create your first shelf, or jump to <strong>Scan</strong> to look up a book.</p>
         </div>
@@ -700,7 +632,7 @@ class BookKeeperApp {
       .map((category, idx) => {
         let propsHtml = "";
         if (idx % 3 === 0) {
-          propsHtml = `${Artwork.bookStack()}${Artwork.headphoneCapybara()}`;
+          propsHtml = `${Artwork.bookStack()}${Artwork.sleepyCapybara()}`;
         } else if (idx % 3 === 1) {
           propsHtml = `${Artwork.pottedFlower()}${Artwork.bookStack()}`;
         } else {
@@ -998,9 +930,6 @@ class BookKeeperApp {
     });
   }
 
-  // --------------------------------------------------------------------------
-  // Camera Functions (Direct Game Scouter Implementation)
-  // --------------------------------------------------------------------------
   async toggleCamera() {
     if (this.state.isCameraActive) {
       this.stopCamera();
@@ -1101,9 +1030,6 @@ class BookKeeperApp {
     }
   }
 
-  // --------------------------------------------------------------------------
-  // Unified Title & ISBN Lookup Handler
-  // --------------------------------------------------------------------------
   async handleBookLookup(rawQuery) {
     const query = String(rawQuery || "").trim();
     if (!query) {
@@ -1157,9 +1083,6 @@ class BookKeeperApp {
     });
   }
 
-  // --------------------------------------------------------------------------
-  // Shelf & Book Mutations
-  // --------------------------------------------------------------------------
   findBookLocation(book) {
     if (!book) return null;
     const targetIsbn = normalizeIsbn(book.isbn13 || book.isbn10);
@@ -1239,9 +1162,6 @@ class BookKeeperApp {
     });
   }
 
-  // --------------------------------------------------------------------------
-  // JSON Backup & Restore
-  // --------------------------------------------------------------------------
   exportJson(singleCategory) {
     const payload = {};
     if (singleCategory && this.shelves.has(singleCategory)) {
@@ -1300,9 +1220,6 @@ class BookKeeperApp {
     }
   }
 
-  // --------------------------------------------------------------------------
-  // Modals, Toast & Escaping Helpers
-  // --------------------------------------------------------------------------
   openInputModal(title, message, initialValue, onConfirm) {
     const modal = document.getElementById("app-modal");
     const msgEl = document.getElementById("modal-message");
@@ -1383,7 +1300,6 @@ class BookKeeperApp {
   }
 }
 
-// Bootstrap Application & Register PWA Service Worker
 window.addEventListener("DOMContentLoaded", () => {
   const app = new BookKeeperApp();
   app.init();
