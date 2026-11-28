@@ -50,7 +50,7 @@
       <section id="view-shelf" class="screen-view" aria-label="Shelf details">
         <div class="shelf-hero">
           <div class="shelf-hero-top">
-            <h2 id="shelf-detail-title" class="shelf-condensed-title">Pokemon</h2>
+            <h2 id="shelf-detail-title" class="shelf-condensed-title">Shelf</h2>
             <div id="shelf-hero-mascot" class="shelf-hero-mascot"></div>
           </div>
           <div class="plank-unit">
@@ -86,13 +86,28 @@
       <section id="view-scan" class="screen-view" aria-label="CapyScanner">
         <h2 class="scan-heading">CapyScanner</h2>
 
-        <!-- Tier 1: Camera Barcode Box -->
+        <!-- Tier 1: GameScouter-Style Camera Barcode Box -->
         <div class="scanner-stage">
-          <div class="scanner-box">
+          <div id="scanner-box" class="scanner-box">
             <div id="barcode-placeholder" class="barcode-bars" aria-hidden="true"></div>
             <div id="scanner-video-wrap" class="scanner-video-wrap is-hidden">
-              <video id="scanner-video" playsinline muted></video>
-              <div class="scanner-laser"></div>
+              <video id="scanner-video" playsinline muted autoplay></video>
+              <div class="scanner-reticle">
+                <span class="reticle-corner tl"></span>
+                <span class="reticle-corner tr"></span>
+                <span class="reticle-corner bl"></span>
+                <span class="reticle-corner br"></span>
+                <div class="scanner-laser"></div>
+                <span class="scanner-hint-text">Center ISBN barcode inside box</span>
+              </div>
+              <div class="scanner-hud-top">
+                <select id="camera-device-select" class="hud-select is-hidden" aria-label="Select camera"></select>
+                <button type="button" id="btn-toggle-torch" class="hud-pill-btn is-hidden">Flash</button>
+              </div>
+              <div class="scanner-hud-bottom">
+                <span id="zoom-readout" class="zoom-badge">1.5x</span>
+                <input type="range" id="camera-zoom-slider" min="1" max="3" step="0.1" value="1.5" aria-label="Camera zoom" />
+              </div>
             </div>
           </div>
           <div id="peeking-capy-slot" class="peeking-capy-slot" aria-hidden="true"></div>
@@ -100,15 +115,17 @@
 
         <button id="btn-toggle-camera" class="peach-block-btn">turn on camera</button>
 
-        <!-- Tier 2: ISBN Lookup -->
-        <button id="btn-open-isbn-lookup" class="outline-block-btn">ISBN LOOK UP</button>
-
-        <div id="isbn-lookup-drawer" class="isbn-lookup-box is-hidden">
-          <div class="isbn-lookup-row">
-            <input type="text" id="isbn-lookup-input" class="terracotta-input" placeholder="Enter 10 or 13 digit ISBN..." inputmode="numeric" />
-            <button id="btn-run-isbn-lookup" class="peach-compact-btn">Search</button>
-          </div>
-          <div id="quick-sample-isbns" class="sample-pills"></div>
+        <!-- Tier 2: Quick Title & ISBN Search (Open by Default) -->
+        <div class="lookup-card">
+          <div class="lookup-card-header">QUICK TITLE &amp; ISBN LOOK UP</div>
+          <form id="quick-search-form" class="isbn-lookup-row" novalidate>
+            <div class="search-input-wrap">
+              <input type="text" id="book-lookup-input" class="terracotta-input" placeholder="Search book title or ISBN..." />
+              <button type="button" id="btn-clear-lookup" class="input-clear-btn is-hidden" aria-label="Clear lookup">&times;</button>
+            </div>
+            <button type="submit" id="btn-run-lookup" class="peach-compact-btn">Search</button>
+          </form>
+          <div id="title-search-results" class="title-search-results is-hidden"></div>
         </div>
 
         <!-- Tier 3: Manual Book Entry -->
@@ -270,7 +287,7 @@
           <button id="btn-clear-all-data" class="danger-outline-btn full-width">Clear Local Data</button>
         </div>
 
-        <p class="version-note">Book Keeper v1.0.0 &bull; Local IndexedDB</p>
+        <p class="version-note">Book Keeper v1.1.0 &bull; Local IndexedDB</p>
       </div>
     </aside>
 

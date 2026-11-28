@@ -1,77 +1,22 @@
 /**
  * Book Keeper (Spinda's Bookshelf App)
- * Modular ES2022+ Client Application
+ * Clean-slate IndexedDB storage, GameScouter-style ZXing EAN-13 scanner with zoom/torch,
+ * and unified Title + ISBN Search.
  */
 
 // ============================================================================
-// 1. CONSTANTS & INITIAL SEED DATA
+// 1. CONSTANTS & STORAGE CONFIG (NO DEFAULT BOOKS OR SHELVES)
 // ============================================================================
-const DB_NAME = "BookKeeperDB";
+const DB_NAME = "BookKeeperDB_Clean";
 const DB_VERSION = 1;
 const STORE_SHELVES = "shelves";
-const PREFS_KEY = "book_keeper_prefs_v1";
+const PREFS_KEY = "book_keeper_prefs_v2";
 
 const DEFAULT_PREFS = {
-  defaultShelf: "pokemon",
+  defaultShelf: "",
   soundEnabled: true,
   vibrateEnabled: true,
 };
-
-const SEED_SHELVES = [
-  {
-    category: "pokemon",
-    updatedAt: Date.now(),
-    books: [
-      {
-        title: "The official Pokémon Handbook",
-        author: "Maria S. Barbo",
-        image: "https://covers.openlibrary.org/b/isbn/9780439103978-L.jpg",
-        isbn10: "0439103975",
-        isbn13: "9780439103978",
-      },
-      {
-        title: "Pokémon Super Deluxe Essential Handbook",
-        author: "Scholastic",
-        image: "https://covers.openlibrary.org/b/isbn/9781338714128-L.jpg",
-        isbn10: "1338714120",
-        isbn13: "9781338714128",
-      },
-      {
-        title: "Pokémon Adventures Vol. 1",
-        author: "Hidenori Kusaka",
-        image: "https://covers.openlibrary.org/b/isbn/9781421530543-L.jpg",
-        isbn10: "1421530546",
-        isbn13: "9781421530543",
-      },
-    ],
-  },
-  {
-    category: "Christian",
-    updatedAt: Date.now(),
-    books: [
-      {
-        title: "Mere Christianity",
-        author: "C.S. Lewis",
-        image: "https://covers.openlibrary.org/b/isbn/9780060652920-L.jpg",
-        isbn10: "0060652926",
-        isbn13: "9780060652920",
-      },
-    ],
-  },
-  {
-    category: "Engineering",
-    updatedAt: Date.now(),
-    books: [
-      {
-        title: "The Pragmatic Programmer",
-        author: "Andrew Hunt & David Thomas",
-        image: "https://covers.openlibrary.org/b/isbn/9780135957059-L.jpg",
-        isbn10: "0135957052",
-        isbn13: "9780135957059",
-      },
-    ],
-  },
-];
 
 // ============================================================================
 // 2. INDEXEDDB STORAGE REPOSITORY
@@ -137,15 +82,6 @@ class ShelfRepository {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
-  }
-
-  async seedIfEmpty() {
-    const existing = await this.getAllShelves();
-    if (existing.length > 0) return existing;
-    for (const shelf of SEED_SHELVES) {
-      await this.saveShelf(shelf);
-    }
-    return this.getAllShelves();
   }
 }
 
@@ -274,10 +210,15 @@ const Artwork = {
 };
 
 // ============================================================================
-// 4. IMAGE & ISBN UTILITIES
+// 4. IMAGE, ISBN & TITLE SEARCH UTILITIES
 // ============================================================================
 function normalizeIsbn(raw) {
   return String(raw || "").replace(/[^0-9Xx]/g, "").toUpperCase();
+}
+
+function isLikelyIsbn(raw) {
+  const cleaned = normalizeIsbn(raw);
+  return /^(97[89])?\d{9}[\dX]$/.test(cleaned);
 }
 
 function cleanBookScouterImageUrl(url) {
@@ -311,7 +252,6 @@ async function lookupBookByIsbn(rawIsbn) {
   const isbn = normalizeIsbn(rawIsbn);
   if (!isbn) throw new Error("Please enter a valid ISBN.");
 
-  // 1. Try local Cloudflare Worker proxy or BookScouter v4 API
   const endpoints = [
     `/api/isbn/${encodeURIComponent(isbn)}`,
     `https://api.bookscouter.com/v4/search/new?term=${encodeURIComponent(isbn)}&itemsPerPage=10&page=1`,
@@ -335,11 +275,10 @@ async function lookupBookByIsbn(rawIsbn) {
         };
       }
     } catch {
-      // Fall through to next endpoint
+      // Fall through to OpenLibrary
     }
   }
 
-  // 2. Fallback to OpenLibrary Books API
   const olRes = await fetch(
     `https://openlibrary.org/api/books?bibkeys=ISBN:${encodeURIComponent(isbn)}&format=json&jscmd=data`
   );
@@ -366,6 +305,36 @@ async function lookupBookByIsbn(rawIsbn) {
   };
 }
 
+async function searchBooksByTitle(query) {
+  const trimmed = String(query || "").trim();
+  if (!trimmed) return [];
+
+  // Query OpenLibrary Search API for fast title/author matches with covers and ISBNs
+  const url = `https://openlibrary.org/search.json?q=${encodeURIComponent(trimmed)}&limit=8&fields=title,author_name,isbn,cover_i`;
+  const res = await fetch(url);
+  if (!res.ok) return [];
+  const data = await res.json();
+
+  return (data.docs || []).map((doc) => {
+    const isbns = Array.isArray(doc.isbn) ? doc.isbn : [];
+    const isbn13 = isbns.find((code) => code.length === 13) || "";
+    const isbn10 = isbns.find((code) => code.length === 10) || "";
+    const image = doc.cover_i
+      ? `https://covers.openlibrary.org/b/id/${doc.cover_i}-M.jpg`
+      : isbn13 || isbn10
+        ? `https://covers.openlibrary.org/b/isbn/${isbn13 || isbn10}-M.jpg`
+        : "";
+
+    return {
+      title: doc.title || "Untitled Book",
+      author: Array.isArray(doc.author_name) ? doc.author_name.slice(0, 2).join(", ") : "Unknown Author",
+      image,
+      isbn10,
+      isbn13: isbn13 || isbn10,
+    };
+  });
+}
+
 // ============================================================================
 // 5. MAIN CONTROLLER & DYNAMIC UI RENDERER
 // ============================================================================
@@ -376,14 +345,19 @@ class BookKeeperApp {
     this.prefs = this.#loadPrefs();
     this.state = {
       screen: "library",
-      activeShelf: "pokemon",
+      activeShelf: "",
       shelfSearch: "",
       shelfSort: "default",
       shelfEditMode: false,
       cameraActive: false,
       codeReader: null,
+      activeTrack: null,
+      torchOn: false,
+      zoomLevel: 1.5,
+      selectedDeviceId: "",
       manualCoverDataUrl: "",
       activeBook: null,
+      titleSearchHits: [],
     };
   }
 
@@ -400,7 +374,7 @@ class BookKeeperApp {
   }
 
   async init() {
-    const records = await this.repo.seedIfEmpty();
+    const records = await this.repo.getAllShelves();
     this.#syncShelfMap(records);
     this.#mountStaticIllustrations();
     this.#bindEvents();
@@ -412,8 +386,8 @@ class BookKeeperApp {
     for (const rec of records) {
       this.shelves.set(rec.category, rec);
     }
-    if (!this.shelves.has(this.state.activeShelf) && this.shelves.size > 0) {
-      this.state.activeShelf = [...this.shelves.keys()][0];
+    if (!this.shelves.has(this.state.activeShelf)) {
+      this.state.activeShelf = this.shelves.size > 0 ? [...this.shelves.keys()][0] : "";
     }
   }
 
@@ -423,19 +397,9 @@ class BookKeeperApp {
     document.getElementById("capy-cash-slot").innerHTML = Artwork.cashCapybara();
     document.getElementById("capy-cool-slot").innerHTML = Artwork.coolJacketCapybara();
 
-    // Render decorative barcode bars
     const widths = [3, 6, 2, 4, 8, 2, 5, 3, 7, 2, 4, 6, 2, 3, 7, 4, 2, 6, 3, 5, 2, 4, 7, 3, 5, 2, 6];
     document.getElementById("barcode-placeholder").innerHTML = widths
       .map((w) => `<span class="barcode-bar" style="width:${w}px"></span>`)
-      .join("");
-
-    // Quick sample ISBN pills for desktop testing
-    const samples = [
-      { label: "Pokémon Handbook", isbn: "9780439103978" },
-      { label: "Clean Code", isbn: "9780132350884" },
-    ];
-    document.getElementById("quick-sample-isbns").innerHTML = samples
-      .map((s) => `<button type="button" class="sample-pill" data-isbn="${s.isbn}">${s.label}</button>`)
       .join("");
   }
 
@@ -448,7 +412,7 @@ class BookKeeperApp {
     document.getElementById("btn-close-right-drawer").addEventListener("click", () => this.closeDrawers());
     document.getElementById("drawer-backdrop").addEventListener("click", () => this.closeDrawers());
 
-    // Library Create Shelf
+    // Create Shelf Triggers
     document.getElementById("btn-library-new-shelf").addEventListener("click", () => this.promptCreateShelf());
     document.getElementById("btn-drawer-new-shelf").addEventListener("click", () => {
       this.closeDrawers();
@@ -502,19 +466,35 @@ class BookKeeperApp {
       this.renderMasterSearch("");
     });
 
-    // CapyScanner Controls
+    // CapyScanner Camera, Zoom & Torch
     document.getElementById("btn-toggle-camera").addEventListener("click", () => this.toggleCamera());
-    document.getElementById("btn-open-isbn-lookup").addEventListener("click", () => {
-      document.getElementById("isbn-lookup-drawer").classList.toggle("is-hidden");
-      document.getElementById("isbn-lookup-input").focus();
+    document.getElementById("camera-zoom-slider").addEventListener("input", (e) => {
+      this.applyCameraZoom(parseFloat(e.target.value));
     });
-    document.getElementById("btn-run-isbn-lookup").addEventListener("click", () => {
-      const val = document.getElementById("isbn-lookup-input").value;
-      this.handleIsbnQuery(val);
+    document.getElementById("btn-toggle-torch").addEventListener("click", () => this.toggleTorch());
+    document.getElementById("camera-device-select").addEventListener("change", async (e) => {
+      this.state.selectedDeviceId = e.target.value;
+      if (this.state.cameraActive) {
+        this.stopCamera();
+        await this.startCamera();
+      }
     });
-    document.getElementById("quick-sample-isbns").addEventListener("click", (e) => {
-      const btn = e.target.closest("[data-isbn]");
-      if (btn) this.handleIsbnQuery(btn.dataset.isbn);
+
+    // Unified Title & ISBN Search
+    const lookupInput = document.getElementById("book-lookup-input");
+    const clearLookupBtn = document.getElementById("btn-clear-lookup");
+    lookupInput.addEventListener("input", () => {
+      clearLookupBtn.classList.toggle("is-hidden", !lookupInput.value);
+    });
+    clearLookupBtn.addEventListener("click", () => {
+      lookupInput.value = "";
+      clearLookupBtn.classList.add("is-hidden");
+      document.getElementById("title-search-results").classList.add("is-hidden");
+    });
+
+    document.getElementById("quick-search-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      this.handleBookLookup(lookupInput.value);
     });
 
     // Manual Book Entry & Cover Compression
@@ -575,6 +555,10 @@ class BookKeeperApp {
     });
 
     document.getElementById("btn-toggle-existing-shelves").addEventListener("click", () => {
+      if (this.shelves.size === 0) {
+        this.showToast("No shelves yet — tap 'add to new shelf' below!");
+        return;
+      }
       document.getElementById("existing-shelf-picker").classList.toggle("is-hidden");
     });
 
@@ -626,6 +610,7 @@ class BookKeeperApp {
       this.openConfirmModal("Clear Local Data", "Delete all shelves and books stored in this browser?", async () => {
         await this.repo.clearAll();
         this.shelves.clear();
+        this.state.activeShelf = "";
         this.renderAll();
         this.closeDrawers();
         this.showToast("Local library cleared.");
@@ -713,7 +698,13 @@ class BookKeeperApp {
     const categories = [...this.shelves.keys()];
 
     if (categories.length === 0) {
-      container.innerHTML = `<p class="empty-shelf-note">No shelves yet. Tap + below to create your first shelf!</p>`;
+      container.innerHTML = `
+        <div class="empty-library-card">
+          ${Artwork.headphoneCapybara()}
+          <h3>Your Bookshelf is Empty</h3>
+          <p>Tap the <strong>+</strong> button below to create your first shelf, or jump to <strong>Scan</strong> to look up a book.</p>
+        </div>
+      `;
       return;
     }
 
@@ -892,19 +883,21 @@ class BookKeeperApp {
   renderDrawers() {
     const categories = [...this.shelves.keys()];
 
-    // Quick Shelf Jump
     const jumpList = document.getElementById("quick-shelf-jump-list");
-    jumpList.innerHTML = categories
-      .map((cat) => {
-        const count = this.shelves.get(cat).books.length;
-        return `
-          <div class="quick-shelf-item" data-jump-shelf="${this.#escapeAttr(cat)}">
-            <span>${this.#escapeHtml(cat)}</span>
-            <span class="count-badge">${count}</span>
-          </div>
-        `;
-      })
-      .join("");
+    jumpList.innerHTML =
+      categories.length === 0
+        ? `<div class="quick-shelf-item">No shelves created yet</div>`
+        : categories
+            .map((cat) => {
+              const count = this.shelves.get(cat).books.length;
+              return `
+                <div class="quick-shelf-item" data-jump-shelf="${this.#escapeAttr(cat)}">
+                  <span>${this.#escapeHtml(cat)}</span>
+                  <span class="count-badge">${count}</span>
+                </div>
+              `;
+            })
+            .join("");
 
     jumpList.querySelectorAll("[data-jump-shelf]").forEach((item) => {
       item.addEventListener("click", () => {
@@ -914,10 +907,10 @@ class BookKeeperApp {
       });
     });
 
-    // Settings Selects & Toggles
-    const optionsHtml = categories
-      .map((cat) => `<option value="${this.#escapeAttr(cat)}">${this.#escapeHtml(cat)}</option>`)
-      .join("");
+    const optionsHtml =
+      categories.length === 0
+        ? `<option value="">No shelves yet</option>`
+        : categories.map((cat) => `<option value="${this.#escapeAttr(cat)}">${this.#escapeHtml(cat)}</option>`).join("");
 
     document.getElementById("export-single-shelf-select").innerHTML = optionsHtml;
     const defaultSelect = document.getElementById("pref-default-shelf");
@@ -929,21 +922,23 @@ class BookKeeperApp {
     document.getElementById("pref-sound-toggle").checked = this.prefs.soundEnabled;
     document.getElementById("pref-vibrate-toggle").checked = this.prefs.vibrateEnabled;
 
-    // Manage Shelves List
     const manageList = document.getElementById("manage-shelves-list");
-    manageList.innerHTML = categories
-      .map(
-        (cat) => `
-        <div class="manage-shelf-item">
-          <span>${this.#escapeHtml(cat)} (${this.shelves.get(cat).books.length})</span>
-          <div style="display:flex;gap:6px;">
-            <button type="button" class="outline-pill-btn" data-rename-shelf="${this.#escapeAttr(cat)}">Rename</button>
-            <button type="button" class="danger-outline-btn" style="padding:0 10px;" data-delete-shelf="${this.#escapeAttr(cat)}">&times;</button>
-          </div>
-        </div>
-      `
-      )
-      .join("");
+    manageList.innerHTML =
+      categories.length === 0
+        ? `<div class="manage-shelf-item">No shelves to manage</div>`
+        : categories
+            .map(
+              (cat) => `
+              <div class="manage-shelf-item">
+                <span>${this.#escapeHtml(cat)} (${this.shelves.get(cat).books.length})</span>
+                <div style="display:flex;gap:6px;">
+                  <button type="button" class="outline-pill-btn" data-rename-shelf="${this.#escapeAttr(cat)}">Rename</button>
+                  <button type="button" class="danger-outline-btn" style="padding:0 10px;" data-delete-shelf="${this.#escapeAttr(cat)}">&times;</button>
+                </div>
+              </div>
+            `
+            )
+            .join("");
 
     manageList.querySelectorAll("[data-rename-shelf]").forEach((btn) => {
       btn.addEventListener("click", () => this.promptRenameShelf(btn.dataset.renameShelf));
@@ -955,6 +950,9 @@ class BookKeeperApp {
         this.openConfirmModal("Delete Shelf", `Delete "${cat}" and all books inside it?`, async () => {
           await this.repo.deleteShelf(cat);
           this.shelves.delete(cat);
+          if (this.state.activeShelf === cat) {
+            this.state.activeShelf = this.shelves.size > 0 ? [...this.shelves.keys()][0] : "";
+          }
           this.renderAll();
           this.showToast(`Deleted "${cat}"`);
         });
@@ -1013,37 +1011,165 @@ class BookKeeperApp {
   }
 
   // --------------------------------------------------------------------------
-  // CapyScanner Camera & ISBN Lookup
+  // GameScouter-Style Camera Scanner (EAN_13 Hints, Autofocus, Zoom & Torch)
   // --------------------------------------------------------------------------
   async toggleCamera() {
     if (this.state.cameraActive) {
       this.stopCamera();
       return;
     }
+    await this.startCamera();
+  }
 
+  async startCamera() {
     if (!window.ZXing?.BrowserMultiFormatReader) {
-      this.showToast("Barcode library not loaded. Use ISBN Look Up below.");
+      this.showToast("Barcode engine unavailable. Use Quick Title & ISBN Search below.");
       return;
     }
 
     try {
-      this.state.codeReader = new window.ZXing.BrowserMultiFormatReader();
+      // Configure ZXing specifically for 1D Book Barcodes (EAN-13 / UPC-A) with TRY_HARDER
+      const hints = new Map();
+      hints.set(window.ZXing.DecodeHintType.POSSIBLE_FORMATS, [
+        window.ZXing.BarcodeFormat.EAN_13,
+        window.ZXing.BarcodeFormat.EAN_8,
+        window.ZXing.BarcodeFormat.UPC_A,
+        window.ZXing.BarcodeFormat.UPC_E,
+      ]);
+      hints.set(window.ZXing.DecodeHintType.TRY_HARDER, true);
+
+      this.state.codeReader = new window.ZXing.BrowserMultiFormatReader(hints, 120);
       this.state.cameraActive = true;
+
+      const scannerBox = document.getElementById("scanner-box");
+      scannerBox.classList.add("is-live");
       document.getElementById("barcode-placeholder").classList.add("is-hidden");
       document.getElementById("scanner-video-wrap").classList.remove("is-hidden");
       document.getElementById("btn-toggle-camera").textContent = "turn off camera";
 
-      await this.state.codeReader.decodeFromVideoDevice(null, "scanner-video", (result) => {
-        if (result) {
-          const scannedText = result.getText();
-          this.triggerScanFeedback();
-          this.stopCamera();
-          this.handleIsbnQuery(scannedText);
+      // Populate rear camera list if multiple cameras exist
+      await this.#populateCameraDevices();
+
+      const videoConstraints = this.state.selectedDeviceId
+        ? {
+            deviceId: { exact: this.state.selectedDeviceId },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+            focusMode: { ideal: "continuous" },
+          }
+        : {
+            facingMode: { ideal: "environment" },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+            focusMode: { ideal: "continuous" },
+          };
+
+      const videoEl = document.getElementById("scanner-video");
+      let scanLocked = false;
+
+      await this.state.codeReader.decodeFromConstraints(
+        { audio: false, video: videoConstraints },
+        videoEl,
+        (result) => {
+          if (result && !scanLocked) {
+            const rawCode = result.getText();
+            const cleanCode = normalizeIsbn(rawCode);
+            if (cleanCode.length >= 10) {
+              scanLocked = true;
+              this.triggerScanFeedback();
+              this.stopCamera();
+              this.handleBookLookup(cleanCode);
+            }
+          }
         }
-      });
+      );
+
+      // Attach track capabilities (Hardware Zoom & Torch) once stream starts
+      setTimeout(() => this.#configureActiveVideoTrack(videoEl), 350);
     } catch {
       this.stopCamera();
-      this.showToast("Camera unavailable. Use ISBN Look Up or Manual Entry.");
+      this.showToast("Could not access camera. Check permissions or use Title/ISBN Search.");
+    }
+  }
+
+  async #populateCameraDevices() {
+    try {
+      const devices = await this.state.codeReader.listVideoInputDevices();
+      const select = document.getElementById("camera-device-select");
+      if (devices.length <= 1) {
+        select.classList.add("is-hidden");
+        return;
+      }
+      select.classList.remove("is-hidden");
+      select.innerHTML = devices
+        .map((d, idx) => {
+          const label = d.label || `Camera ${idx + 1}`;
+          return `<option value="${this.#escapeAttr(d.deviceId)}">${this.#escapeHtml(label)}</option>`;
+        })
+        .join("");
+
+      if (!this.state.selectedDeviceId) {
+        const backCam = devices.find((d) => /back|rear|environment/i.test(d.label));
+        this.state.selectedDeviceId = backCam ? backCam.deviceId : devices[devices.length - 1].deviceId;
+      }
+      select.value = this.state.selectedDeviceId;
+    } catch {
+      // Ignore device enumeration errors
+    }
+  }
+
+  async #configureActiveVideoTrack(videoEl) {
+    const stream = videoEl.srcObject;
+    const track = stream?.getVideoTracks?.()[0];
+    if (!track) return;
+
+    this.state.activeTrack = track;
+    const caps = track.getCapabilities ? track.getCapabilities() : {};
+
+    // Enable Torch button if device supports flash
+    const torchBtn = document.getElementById("btn-toggle-torch");
+    torchBtn.classList.toggle("is-hidden", !caps.torch);
+
+    // Apply default 1.5x zoom so small ISBN barcodes fill the reticle
+    const slider = document.getElementById("camera-zoom-slider");
+    if (caps.zoom) {
+      slider.min = String(caps.zoom.min || 1);
+      slider.max = String(Math.min(4, caps.zoom.max || 3));
+      slider.step = String(caps.zoom.step || 0.1);
+    }
+    slider.value = String(this.state.zoomLevel);
+    await this.applyCameraZoom(this.state.zoomLevel);
+  }
+
+  async applyCameraZoom(zoomValue) {
+    this.state.zoomLevel = zoomValue;
+    document.getElementById("zoom-readout").textContent = `${zoomValue.toFixed(1)}x`;
+
+    const videoEl = document.getElementById("scanner-video");
+    const track = this.state.activeTrack;
+    const caps = track?.getCapabilities ? track.getCapabilities() : {};
+
+    if (track && caps.zoom) {
+      try {
+        await track.applyConstraints({ advanced: [{ zoom: zoomValue }] });
+        videoEl.style.transform = "scale(1)";
+        return;
+      } catch {
+        // Fallback to CSS zoom if hardware zoom rejects
+      }
+    }
+    videoEl.style.transform = `scale(${zoomValue})`;
+  }
+
+  async toggleTorch() {
+    const track = this.state.activeTrack;
+    if (!track) return;
+    this.state.torchOn = !this.state.torchOn;
+    try {
+      await track.applyConstraints({ advanced: [{ torch: this.state.torchOn }] });
+      document.getElementById("btn-toggle-torch").classList.toggle("is-on", this.state.torchOn);
+    } catch {
+      this.state.torchOn = false;
     }
   }
 
@@ -1052,8 +1178,15 @@ class BookKeeperApp {
       this.state.codeReader.reset();
       this.state.codeReader = null;
     }
+    this.state.activeTrack = null;
+    this.state.torchOn = false;
     this.state.cameraActive = false;
+
+    const videoEl = document.getElementById("scanner-video");
+    videoEl.style.transform = "scale(1)";
+    document.getElementById("scanner-box").classList.remove("is-live");
     document.getElementById("scanner-video-wrap").classList.add("is-hidden");
+    document.getElementById("btn-toggle-torch").classList.remove("is-on");
     document.getElementById("barcode-placeholder").classList.remove("is-hidden");
     document.getElementById("btn-toggle-camera").textContent = "turn on camera";
   }
@@ -1080,15 +1213,61 @@ class BookKeeperApp {
     }
   }
 
-  async handleIsbnQuery(rawIsbn) {
-    const clean = normalizeIsbn(rawIsbn);
-    if (!clean) {
-      this.showToast("Please enter a valid ISBN.");
+  // --------------------------------------------------------------------------
+  // Unified Title & ISBN Lookup Handler
+  // --------------------------------------------------------------------------
+  async handleBookLookup(rawQuery) {
+    const query = String(rawQuery || "").trim();
+    if (!query) {
+      this.showToast("Enter a book title or ISBN.");
       return;
     }
-    this.showToast(`Looking up ISBN ${clean}...`);
-    const book = await lookupBookByIsbn(clean);
-    this.openBookResult(book);
+
+    const resultsBox = document.getElementById("title-search-results");
+
+    if (isLikelyIsbn(query)) {
+      const cleanIsbn = normalizeIsbn(query);
+      resultsBox.classList.add("is-hidden");
+      this.showToast(`Looking up ISBN ${cleanIsbn}...`);
+      const book = await lookupBookByIsbn(cleanIsbn);
+      this.openBookResult(book);
+      return;
+    }
+
+    // Otherwise run Title / Keyword search
+    this.showToast(`Searching "${query}"...`);
+    resultsBox.classList.remove("is-hidden");
+    resultsBox.innerHTML = `<div class="title-result-row"><div class="title-result-name">Searching books...</div></div>`;
+
+    const hits = await searchBooksByTitle(query);
+    this.state.titleSearchHits = hits;
+
+    if (hits.length === 0) {
+      resultsBox.innerHTML = `<div class="title-result-row"><div class="title-result-name">No books found for "${this.#escapeHtml(query)}".</div></div>`;
+      return;
+    }
+
+    const fallback = Artwork.blueBookFallback();
+    resultsBox.innerHTML = hits
+      .map(
+        (b, idx) => `
+        <button type="button" class="title-result-row" data-hit-idx="${idx}">
+          <img class="title-result-thumb" src="${this.#escapeAttr(b.image || fallback)}" alt="" onerror="this.src='${fallback}'" />
+          <div class="title-result-info">
+            <div class="title-result-name">${this.#escapeHtml(b.title)}</div>
+            <div class="title-result-sub">${this.#escapeHtml(b.author)}${b.isbn13 ? ` • ISBN ${this.#escapeHtml(b.isbn13)}` : ""}</div>
+          </div>
+        </button>
+      `
+      )
+      .join("");
+
+    resultsBox.querySelectorAll("[data-hit-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const chosen = this.state.titleSearchHits[Number(btn.dataset.hitIdx)];
+        if (chosen) this.openBookResult(chosen);
+      });
+    });
   }
 
   // --------------------------------------------------------------------------
@@ -1142,6 +1321,7 @@ class BookKeeperApp {
       const record = { category: trimmed, books: [], updatedAt: Date.now() };
       await this.repo.saveShelf(record);
       this.shelves.set(trimmed, record);
+      if (!this.state.activeShelf) this.state.activeShelf = trimmed;
       this.renderAll();
       this.showToast(`Created "${trimmed}" shelf!`);
       if (onCreated) await onCreated(trimmed);

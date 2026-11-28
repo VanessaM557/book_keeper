@@ -238,6 +238,27 @@ body {
   transform: scale(0.92);
 }
 
+.empty-library-card {
+  margin: 24px 14px 8px;
+  padding: 28px 20px;
+  border: 2px dashed var(--peach);
+  border-radius: 16px;
+  text-align: center;
+  background: #fffcf9;
+}
+
+.empty-library-card h3 {
+  margin: 10px 0 6px;
+  color: var(--terracotta);
+  font-size: 1.15rem;
+}
+
+.empty-library-card p {
+  margin: 0;
+  font-size: 0.92rem;
+  color: #6f5b52;
+}
+
 /* 2. Shelf Detail Screen */
 .shelf-hero {
   margin-top: 6px;
@@ -416,14 +437,7 @@ body {
   z-index: 5;
 }
 
-.empty-shelf-note {
-  text-align: center;
-  padding: 28px 16px;
-  color: var(--terracotta);
-  font-weight: 600;
-}
-
-/* 3. CapyScanner Screen */
+/* 3. CapyScanner Screen (GameScouter-Style Viewfinder + Title Search) */
 .scan-heading {
   margin: 4px 0 14px;
   text-align: center;
@@ -434,7 +448,7 @@ body {
 
 .scanner-stage {
   position: relative;
-  margin: 0 14px 16px;
+  margin: 0 14px 14px;
 }
 
 .scanner-box {
@@ -446,6 +460,13 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
+  transition: height 0.25s ease;
+}
+
+.scanner-box.is-live {
+  height: 256px;
+  background: #120e0c;
+  border-color: var(--peach-dark);
 }
 
 .barcode-bars {
@@ -464,23 +485,142 @@ body {
 .scanner-video-wrap {
   position: absolute;
   inset: 0;
-  background: #1a1412;
+  background: #120e0c;
+  overflow: hidden;
 }
 
 .scanner-video-wrap video {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  transform-origin: center center;
+  transition: transform 0.12s ease-out;
+}
+
+/* GameScouter Target Reticle */
+.scanner-reticle {
+  position: absolute;
+  left: 10%;
+  right: 10%;
+  top: 24%;
+  bottom: 24%;
+  box-shadow: 0 0 0 999px rgba(0, 0, 0, 0.36);
+  pointer-events: none;
+}
+
+.reticle-corner {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  border-color: #f6c84c;
+  border-style: solid;
+}
+
+.reticle-corner.tl {
+  top: -2px;
+  left: -2px;
+  border-width: 3px 0 0 3px;
+}
+
+.reticle-corner.tr {
+  top: -2px;
+  right: -2px;
+  border-width: 3px 3px 0 0;
+}
+
+.reticle-corner.bl {
+  bottom: -2px;
+  left: -2px;
+  border-width: 0 0 3px 3px;
+}
+
+.reticle-corner.br {
+  bottom: -2px;
+  right: -2px;
+  border-width: 0 3px 3px 0;
 }
 
 .scanner-laser {
   position: absolute;
-  left: 8%;
-  right: 8%;
+  left: 4%;
+  right: 4%;
   top: 50%;
   height: 2px;
-  background: #ff5252;
-  box-shadow: 0 0 8px #ff5252;
+  background: #ff4d4d;
+  box-shadow: 0 0 8px #ff4d4d;
+  animation: laserPulse 1.8s infinite ease-in-out;
+}
+
+@keyframes laserPulse {
+  0%, 100% { transform: translateY(-14px); opacity: 0.85; }
+  50% { transform: translateY(14px); opacity: 1; }
+}
+
+.scanner-hint-text {
+  position: absolute;
+  bottom: -22px;
+  left: 0;
+  right: 0;
+  text-align: center;
+  color: #ffffff;
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+}
+
+.scanner-hud-top {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  z-index: 6;
+}
+
+.hud-select,
+.hud-pill-btn {
+  height: 28px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  background: rgba(24, 19, 17, 0.75);
+  color: #ffffff;
+  font-family: var(--font-rounded);
+  font-size: 0.75rem;
+  font-weight: 700;
+  padding: 0 10px;
+}
+
+.hud-pill-btn.is-on {
+  background: #f6c84c;
+  color: #2b211d;
+}
+
+.scanner-hud-bottom {
+  position: absolute;
+  bottom: 8px;
+  left: 12px;
+  right: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(24, 19, 17, 0.72);
+  padding: 4px 10px;
+  border-radius: 16px;
+  z-index: 6;
+}
+
+.zoom-badge {
+  color: #f6c84c;
+  font-size: 0.78rem;
+  font-weight: 700;
+  min-width: 32px;
+}
+
+.scanner-hud-bottom input[type="range"] {
+  flex: 1;
+  accent-color: #f6c84c;
 }
 
 .peeking-capy-slot {
@@ -506,27 +646,21 @@ body {
   cursor: pointer;
 }
 
-.outline-block-btn {
-  display: block;
+/* Quick Title & ISBN Search Card */
+.lookup-card {
   width: calc(100% - 28px);
   margin: 0 auto 14px;
-  height: 42px;
-  border: 1.8px solid var(--terracotta);
-  background: #ffffff;
-  color: var(--terracotta);
-  font-family: var(--font-rounded);
-  font-size: 0.92rem;
-  font-weight: 700;
-  letter-spacing: 0.03em;
-  cursor: pointer;
-}
-
-.isbn-lookup-box {
-  width: calc(100% - 28px);
-  margin: 0 auto 14px;
-  padding: 10px;
+  padding: 10px 12px;
   border: 1.8px solid var(--terracotta);
   background: #fffaf6;
+}
+
+.lookup-card-header {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--terracotta);
+  letter-spacing: 0.04em;
+  margin-bottom: 8px;
 }
 
 .isbn-lookup-row {
@@ -534,23 +668,60 @@ body {
   gap: 8px;
 }
 
-.sample-pills {
+.title-search-results {
+  margin-top: 10px;
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 230px;
+  overflow-y: auto;
 }
 
-.sample-pill {
-  border: 1px solid var(--peach-dark);
+.title-result-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 8px;
+  border: 1.5px solid #e7d5c6;
+  border-radius: 8px;
   background: #ffffff;
-  color: var(--peach-dark);
-  border-radius: 12px;
-  padding: 3px 9px;
-  font-family: var(--font-rounded);
-  font-size: 0.75rem;
-  font-weight: 700;
   cursor: pointer;
+  text-align: left;
+}
+
+.title-result-row:hover {
+  border-color: var(--terracotta);
+}
+
+.title-result-thumb {
+  width: 36px;
+  height: 50px;
+  object-fit: cover;
+  border-radius: 3px;
+  border: 1px solid #2b211d;
+  flex-shrink: 0;
+}
+
+.title-result-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.title-result-name {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.title-result-sub {
+  font-size: 0.75rem;
+  color: var(--terracotta);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .manual-entry-wrapper {
