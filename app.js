@@ -141,4 +141,1249 @@ const Artwork = {
       <polygon points="78,24 108,10 112,20 84,32" fill="#F2B5C8" stroke="#2B211D" stroke-width="1.8"/>
       <rect x="14" y="26" width="90" height="48" rx="18" fill="#FAF2E4" stroke="#2B211D" stroke-width="2"/>
       <circle cx="58" cy="52" r="14" fill="#DFB68C" stroke="#2B211D" stroke-width="1.6"/>
-      <circle cx="47" cy="41" r="4.5" fill="#DFB68C"
+      <circle cx="47" cy="41" r="4.5" fill="#DFB68C" stroke="#2B211D" stroke-width="1.6"/>
+      <circle cx="69" cy="41" r="4.5" fill="#DFB68C" stroke="#2B211D" stroke-width="1.6"/>
+      <circle cx="54" cy="51" r="1.6" fill="#2B211D"/>
+      <circle cx="62" cy="51" r="1.6" fill="#2B211D"/>
+      <ellipse cx="58" cy="55" rx="3.5" ry="2.5" fill="#FFF8EE"/>
+    </svg>`;
+  },
+
+  peekingCapybara() {
+    return `<img src="./peekingCapy.png" alt="Peeking Capybara" class="capy-art capy-peeking" />`;
+  },
+
+  moneyCapybara() {
+    return `<img src="./moneyCapy.png" alt="Money Capybara" class="capy-art capy-money" />`;
+  },
+
+  coolCapybara() {
+    return `<img src="./coolCapy.png" alt="Cool Capybara" class="capy-art capy-cool" />`;
+  },
+
+  blueBookFallback() {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 108">
+      <rect x="8" y="6" width="64" height="96" rx="6" fill="#2E86DE" stroke="#1B2631" stroke-width="2.5"/>
+      <rect x="12" y="8" width="56" height="8" rx="2" fill="#FFFFFF" stroke="#1B2631" stroke-width="2"/>
+      <rect x="8" y="14" width="64" height="88" rx="6" fill="#3498DB" stroke="#1B2631" stroke-width="2.5"/>
+      <line x1="17" y1="14" x2="17" y2="102" stroke="#1B2631" stroke-width="2"/>
+    </svg>`;
+    return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+  },
+};
+
+// ============================================================================
+// 4. IMAGE, ISBN & TITLE SEARCH UTILITIES
+// ============================================================================
+function normalizeIsbn(raw) {
+  return String(raw || "").replace(/[^0-9Xx]/g, "").toUpperCase();
+}
+
+function isLikelyIsbn(raw) {
+  const cleaned = normalizeIsbn(raw);
+  return /^(97[89])?\d{9}[\dX]$/.test(cleaned);
+}
+
+function cleanBookScouterImageUrl(url) {
+  if (!url) return "";
+  return url.replace("._SL75_", "");
+}
+
+function compressCoverFile(file, maxWidth = 360, quality = 0.78) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const scale = Math.min(1, maxWidth / img.width);
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL("image/jpeg", quality));
+      };
+      img.onerror = reject;
+      img.src = reader.result;
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+async function lookupBookByIsbn(rawIsbn) {
+  const isbn = normalizeIsbn(rawIsbn);
+  if (!isbn) throw new Error("Please enter a valid ISBN.");
+
+  const endpoints = [
+    `/api/isbn/${encodeURIComponent(isbn)}`,
+    `https://api.bookscouter.com/v4/search/new?term=${encodeURIComponent(isbn)}&itemsPerPage=10&page=1`,
+  ];
+
+  for (const endpoint of endpoints) {
+    try {
+      const res = await fetch(endpoint);
+      if (!res.ok) continue;
+      const payload = await res.json();
+      const item = payload?.data?.[0] || payload?.books?.[0];
+      if (item && (item.title || item.Title)) {
+        return {
+          title: item.title || item.Title || "Untitled Book",
+          author: Array.isArray(item.authors)
+            ? item.authors.join(", ")
+            : item.author || item.Author || "Unknown Author",
+          image: cleanBookScouterImageUrl(item.image || item.imageUrl || ""),
+          isbn10: isbn.length === 10 ? isbn : item.isbn10 || "",
+          isbn13: isbn.length === 13 ? isbn : item.isbn13 || isbn,
+        };
+      }
+    } catch {
+      // Fall through to OpenLibrary
+    }
+  }
+
+  const olRes = await fetch(
+    `https://openlibrary.org/api/books?bibkeys=ISBN:${encodeURIComponent(isbn)}&format=json&jscmd=data`
+  );
+  if (olRes.ok) {
+    const olData = await olRes.json();
+    const record = olData[`ISBN:${isbn}`];
+    if (record) {
+      return {
+        title: record.title || "Untitled Book",
+        author: record.authors?.map((a) => a.name).join(", ") || "Unknown Author",
+        image: record.cover?.large || record.cover?.medium || `https://covers.openlibrary.org/b/isbn/${isbn}-L.jpg`,
+        isbn10: isbn.length === 10 ? isbn : record.identifiers?.isbn_10?.[0] || "",
+        isbn13: isbn.length === 13 ? isbn : record.identifiers?.isbn_13?.[0] || isbn,
+      };
+    }
+  }
+
+  return {
+    title: `Book (${isbn})`,
+    author: "Unknown Author",
+    image: "",
+    isbn10: isbn.length === 10 ? isbn : "",
+    isbn13: isbn.length === 13 ? isbn : isbn,
+  };
+}
+
+async function searchBooksByTitle(query) {
+  const trimmed = String(query || "").trim();
+  if (!trimmed) return [];
+
+  const url = `https://openlibrary.org/search.json?q=${encodeURIComponent(trimmed)}&limit=8&fields=title,author_name,isbn,cover_i`;
+  const res = await fetch(url);
+  if (!res.ok) return [];
+  const data = await res.json();
+
+  return (data.docs || []).map((doc) => {
+    const isbns = Array.isArray(doc.isbn) ? doc.isbn : [];
+    const isbn13 = isbns.find((code) => code.length === 13) || "";
+    const isbn10 = isbns.find((code) => code.length === 10) || "";
+    const image = doc.cover_i
+      ? `https://covers.openlibrary.org/b/id/${doc.cover_i}-M.jpg`
+      : isbn13 || isbn10
+        ? `https://covers.openlibrary.org/b/isbn/${isbn13 || isbn10}-M.jpg`
+        : "";
+
+    return {
+      title: doc.title || "Untitled Book",
+      author: Array.isArray(doc.author_name) ? doc.author_name.slice(0, 2).join(", ") : "Unknown Author",
+      image,
+      isbn10,
+      isbn13: isbn13 || isbn10,
+    };
+  });
+}
+
+// ============================================================================
+// 5. MAIN CONTROLLER & DYNAMIC UI RENDERER
+// ============================================================================
+class BookKeeperApp {
+  constructor() {
+    this.repo = new ShelfRepository();
+    this.shelves = new Map();
+    this.prefs = this.#loadPrefs();
+    this.state = {
+      screen: "library",
+      activeShelf: "",
+      shelfSearch: "",
+      shelfSort: "default",
+      shelfEditMode: false,
+      isCameraActive: false,
+      codeReader: null,
+      activeStream: null,
+      manualCoverDataUrl: "",
+      activeBook: null,
+      titleSearchHits: [],
+    };
+  }
+
+  #loadPrefs() {
+    try {
+      return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem(PREFS_KEY) || "{}") };
+    } catch {
+      return { ...DEFAULT_PREFS };
+    }
+  }
+
+  #savePrefs() {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(this.prefs));
+  }
+
+  async init() {
+    const records = await this.repo.getAllShelves();
+    this.#syncShelfMap(records);
+    this.#mountStaticIllustrations();
+    this.#bindEvents();
+    this.renderAll();
+  }
+
+  #syncShelfMap(records) {
+    this.shelves.clear();
+    for (const rec of records) {
+      this.shelves.set(rec.category, rec);
+    }
+    if (!this.shelves.has(this.state.activeShelf)) {
+      this.state.activeShelf = this.shelves.size > 0 ? [...this.shelves.keys()][0] : "";
+    }
+  }
+
+  #mountStaticIllustrations() {
+    document.getElementById("shelf-hero-mascot").innerHTML = Artwork.sleepyCapybara();
+    document.getElementById("peeking-capy-slot").innerHTML = Artwork.peekingCapybara();
+    document.getElementById("capy-cash-slot").innerHTML = Artwork.moneyCapybara();
+    document.getElementById("capy-cool-slot").innerHTML = Artwork.coolCapybara();
+
+    const widths = [3, 6, 2, 4, 8, 2, 5, 3, 7, 2, 4, 6, 2, 3, 7, 4, 2, 6, 3, 5, 2, 4, 7, 3, 5, 2, 6];
+    document.getElementById("barcode-placeholder").innerHTML = widths
+      .map((w) => `<span class="barcode-bar" style="width:${w}px"></span>`)
+      .join("");
+  }
+
+  #bindEvents() {
+    // Header & Drawers
+    document.getElementById("header-title").addEventListener("click", () => this.navigate("library"));
+    document.getElementById("btn-open-menu").addEventListener("click", () => this.openDrawer("left"));
+    document.getElementById("btn-open-settings").addEventListener("click", () => this.openDrawer("right"));
+    document.getElementById("btn-close-left-drawer").addEventListener("click", () => this.closeDrawers());
+    document.getElementById("btn-close-right-drawer").addEventListener("click", () => this.closeDrawers());
+    document.getElementById("drawer-backdrop").addEventListener("click", () => this.closeDrawers());
+
+    // Create Shelf Triggers
+    document.getElementById("btn-library-new-shelf").addEventListener("click", () => this.promptCreateShelf());
+    document.getElementById("btn-drawer-new-shelf").addEventListener("click", () => {
+      this.closeDrawers();
+      this.promptCreateShelf();
+    });
+    document.getElementById("btn-settings-new-shelf").addEventListener("click", () => {
+      this.closeDrawers();
+      this.promptCreateShelf();
+    });
+    document.getElementById("btn-drawer-scanner").addEventListener("click", () => {
+      this.closeDrawers();
+      this.navigate("scan");
+    });
+
+    // Shelf Detail Controls
+    const shelfSearch = document.getElementById("shelf-search-input");
+    const clearShelfSearch = document.getElementById("btn-clear-shelf-search");
+    shelfSearch.addEventListener("input", (e) => {
+      this.state.shelfSearch = e.target.value;
+      clearShelfSearch.classList.toggle("is-hidden", !this.state.shelfSearch);
+      this.renderShelfDetail();
+    });
+    clearShelfSearch.addEventListener("click", () => {
+      shelfSearch.value = "";
+      this.state.shelfSearch = "";
+      clearShelfSearch.classList.add("is-hidden");
+      this.renderShelfDetail();
+    });
+
+    document.getElementById("shelf-sort-select").addEventListener("change", (e) => {
+      this.state.shelfSort = e.target.value;
+      this.renderShelfDetail();
+    });
+
+    document.getElementById("btn-toggle-shelf-edit").addEventListener("click", () => {
+      this.state.shelfEditMode = !this.state.shelfEditMode;
+      this.renderShelfDetail();
+    });
+
+    // Master Search in Left Drawer
+    const masterSearch = document.getElementById("master-search-input");
+    const clearMasterSearch = document.getElementById("btn-clear-master-search");
+    masterSearch.addEventListener("input", (e) => {
+      const q = e.target.value;
+      clearMasterSearch.classList.toggle("is-hidden", !q);
+      this.renderMasterSearch(q);
+    });
+    clearMasterSearch.addEventListener("click", () => {
+      masterSearch.value = "";
+      clearMasterSearch.classList.add("is-hidden");
+      this.renderMasterSearch("");
+    });
+
+    // CapyScanner Camera Toggle
+    document.getElementById("btn-toggle-camera").addEventListener("click", () => this.toggleCamera());
+
+    // Unified Title & ISBN Search
+    const lookupInput = document.getElementById("book-lookup-input");
+    const clearLookupBtn = document.getElementById("btn-clear-lookup");
+    lookupInput.addEventListener("input", () => {
+      clearLookupBtn.classList.toggle("is-hidden", !lookupInput.value);
+    });
+    clearLookupBtn.addEventListener("click", () => {
+      lookupInput.value = "";
+      clearLookupBtn.classList.add("is-hidden");
+      document.getElementById("title-search-results").classList.add("is-hidden");
+    });
+
+    document.getElementById("quick-search-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      this.handleBookLookup(lookupInput.value);
+    });
+
+    // Manual Book Entry & Cover Compression
+    document.getElementById("manual-cover-file").addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      this.state.manualCoverDataUrl = await compressCoverFile(file);
+      document.getElementById("manual-cover-preview-img").src = this.state.manualCoverDataUrl;
+      document.getElementById("manual-cover-preview-box").classList.remove("is-hidden");
+    });
+
+    document.getElementById("btn-clear-manual-cover").addEventListener("click", () => {
+      this.state.manualCoverDataUrl = "";
+      document.getElementById("manual-cover-file").value = "";
+      document.getElementById("manual-cover-preview-box").classList.add("is-hidden");
+    });
+
+    document.getElementById("manual-book-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const title = document.getElementById("manual-title").value.trim();
+      if (!title) {
+        this.showToast("Please enter a book title.");
+        return;
+      }
+      const author = document.getElementById("manual-author").value.trim() || "Unknown Author";
+      const rawIsbn = normalizeIsbn(document.getElementById("manual-isbn").value);
+      const book = {
+        title,
+        author,
+        image: this.state.manualCoverDataUrl,
+        isbn10: rawIsbn.length === 10 ? rawIsbn : "",
+        isbn13: rawIsbn.length === 13 ? rawIsbn : rawIsbn,
+      };
+      e.target.reset();
+      this.state.manualCoverDataUrl = "";
+      document.getElementById("manual-cover-preview-box").classList.add("is-hidden");
+      this.openBookResult(book);
+    });
+
+    // Result Screen Actions
+    document.getElementById("btn-view-in-shelf").addEventListener("click", () => {
+      const match = this.findBookLocation(this.state.activeBook);
+      if (match) {
+        this.state.activeShelf = match.category;
+        this.navigate("shelf");
+      }
+    });
+
+    document.getElementById("btn-remove-from-shelf").addEventListener("click", async () => {
+      const match = this.findBookLocation(this.state.activeBook);
+      if (!match) return;
+      const shelf = this.shelves.get(match.category);
+      shelf.books.splice(match.index, 1);
+      await this.repo.saveShelf(shelf);
+      this.showToast(`Removed from "${match.category}"`);
+      this.renderResultScreen();
+      this.renderDrawers();
+    });
+
+    document.getElementById("btn-toggle-existing-shelves").addEventListener("click", () => {
+      if (this.shelves.size === 0) {
+        this.showToast("No shelves yet — tap 'add to new shelf' below!");
+        return;
+      }
+      document.getElementById("existing-shelf-picker").classList.toggle("is-hidden");
+    });
+
+    document.getElementById("btn-confirm-existing-shelf").addEventListener("click", async () => {
+      const category = document.getElementById("existing-shelf-select").value;
+      if (!category || !this.state.activeBook) return;
+      await this.addBookToShelf(category, this.state.activeBook);
+    });
+
+    document.getElementById("btn-add-to-new-shelf").addEventListener("click", () => {
+      this.promptCreateShelf(async (newCategory) => {
+        if (this.state.activeBook) {
+          await this.addBookToShelf(newCategory, this.state.activeBook);
+        }
+      });
+    });
+
+    // Floating Camera Button: Return to CapyScanner & Auto-Start Camera
+    document.getElementById("btn-return-scanner").addEventListener("click", () => {
+      this.navigate("scan");
+      this.startCamera();
+    });
+
+    // Settings Backup, Restore & Preferences
+    document.getElementById("btn-export-full").addEventListener("click", () => this.exportJson(null));
+    document.getElementById("btn-export-single").addEventListener("click", () => {
+      const cat = document.getElementById("export-single-shelf-select").value;
+      if (cat) this.exportJson(cat);
+    });
+
+    document.getElementById("import-json-file").addEventListener("change", (e) => {
+      const file = e.target.files?.[0];
+      if (file) this.importJsonFile(file);
+      e.target.value = "";
+    });
+
+    document.getElementById("pref-default-shelf").addEventListener("change", (e) => {
+      this.prefs.defaultShelf = e.target.value;
+      this.#savePrefs();
+    });
+
+    document.getElementById("pref-sound-toggle").addEventListener("change", (e) => {
+      this.prefs.soundEnabled = e.target.checked;
+      this.#savePrefs();
+    });
+
+    document.getElementById("pref-vibrate-toggle").addEventListener("change", (e) => {
+      this.prefs.vibrateEnabled = e.target.checked;
+      this.#savePrefs();
+    });
+
+    document.getElementById("btn-clear-all-data").addEventListener("click", () => {
+      this.openConfirmModal("Clear Local Data", "Delete all shelves and books stored in this browser?", async () => {
+        await this.repo.clearAll();
+        this.shelves.clear();
+        this.state.activeShelf = "";
+        this.renderAll();
+        this.closeDrawers();
+        this.showToast("Local library cleared.");
+      });
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // Navigation & Drawers
+  // --------------------------------------------------------------------------
+  navigate(screen) {
+    if (screen !== "scan" && this.state.isCameraActive) {
+      this.stopCamera();
+    }
+    this.state.screen = screen;
+
+    document.querySelectorAll(".screen-view").forEach((el) => el.classList.remove("is-active"));
+    document.getElementById(`view-${screen}`).classList.add("is-active");
+
+    if (screen === "library") this.renderLibrary();
+    if (screen === "shelf") this.renderShelfDetail();
+    if (screen === "result") this.renderResultScreen();
+
+    this.renderBottomNav();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  openDrawer(side) {
+    this.renderDrawers();
+    document.getElementById("drawer-backdrop").classList.remove("is-hidden");
+    document.getElementById(`${side}-drawer`).classList.add("is-open");
+  }
+
+  closeDrawers() {
+    document.getElementById("drawer-backdrop").classList.add("is-hidden");
+    document.getElementById("left-drawer").classList.remove("is-open");
+    document.getElementById("right-drawer").classList.remove("is-open");
+  }
+
+  // --------------------------------------------------------------------------
+  // Dynamic Rendering Methods
+  // --------------------------------------------------------------------------
+  renderAll() {
+    this.renderLibrary();
+    this.renderShelfDetail();
+    this.renderDrawers();
+    this.renderBottomNav();
+  }
+
+  renderBottomNav() {
+    const nav = document.getElementById("bottom-nav");
+    const { screen, activeShelf } = this.state;
+
+    if (screen === "result") {
+      nav.classList.add("is-hidden");
+      return;
+    }
+    nav.classList.remove("is-hidden");
+
+    if (screen === "shelf") {
+      nav.innerHTML = `
+        <button type="button" class="bottom-nav-tab" data-nav="library">library</button>
+        <button type="button" class="bottom-nav-tab" data-nav="scan">scan</button>
+        <button type="button" class="bottom-nav-tab is-active" data-nav="shelf">shelf</button>
+      `;
+    } else {
+      nav.innerHTML = `
+        <button type="button" class="bottom-nav-tab ${screen === "scan" ? "is-active" : ""}" data-nav="scan">Scan</button>
+        <button type="button" class="bottom-nav-tab ${screen === "library" ? "is-active" : ""}" data-nav="library">Library</button>
+      `;
+    }
+
+    nav.querySelectorAll("[data-nav]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (btn.dataset.nav === "shelf" && !this.shelves.has(activeShelf) && this.shelves.size > 0) {
+          this.state.activeShelf = [...this.shelves.keys()][0];
+        }
+        this.navigate(btn.dataset.nav);
+      });
+    });
+  }
+
+  renderLibrary() {
+    const container = document.getElementById("library-shelves-container");
+    const categories = [...this.shelves.keys()];
+
+    if (categories.length === 0) {
+      container.innerHTML = `
+        <div class="empty-library-card">
+          ${Artwork.sleepyCapybara()}
+          <h3>Your Bookshelf is Empty</h3>
+          <p>Tap the <strong>+</strong> button below to create your first shelf, or jump to <strong>Scan</strong> to look up a book.</p>
+        </div>
+      `;
+      return;
+    }
+
+    container.innerHTML = categories
+      .map((category, idx) => {
+        let propsHtml = "";
+        if (idx % 3 === 0) {
+          propsHtml = `${Artwork.bookStack()}${Artwork.sleepyCapybara()}`;
+        } else if (idx % 3 === 1) {
+          propsHtml = `${Artwork.pottedFlower()}${Artwork.bookStack()}`;
+        } else {
+          propsHtml = `${Artwork.bookStack()}${Artwork.bearPouch()}`;
+        }
+
+        return `
+          <article class="library-shelf-card" data-open-shelf="${this.#escapeAttr(category)}">
+            <div class="shelf-props-layer">${propsHtml}</div>
+            <div class="plank-unit">
+              <div class="plank-top"></div>
+              <div class="plank-front"></div>
+              <div class="plank-brackets">
+                <div class="plank-bracket"></div>
+                <div class="plank-bracket"></div>
+              </div>
+            </div>
+            <div class="shelf-plaque">
+              ${Artwork.star("plaque-star-tr")}
+              <div class="shelf-plaque-inner">${this.#escapeHtml(category)}</div>
+              ${Artwork.star("plaque-star-bl")}
+            </div>
+          </article>
+        `;
+      })
+      .join("");
+
+    container.querySelectorAll("[data-open-shelf]").forEach((card) => {
+      card.addEventListener("click", () => {
+        this.state.activeShelf = card.dataset.openShelf;
+        this.state.shelfEditMode = false;
+        this.navigate("shelf");
+      });
+    });
+  }
+
+  renderShelfDetail() {
+    const shelf = this.shelves.get(this.state.activeShelf);
+    if (!shelf) return;
+
+    document.getElementById("shelf-detail-title").textContent = shelf.category;
+    const editBtn = document.getElementById("btn-toggle-shelf-edit");
+    editBtn.classList.toggle("is-active", this.state.shelfEditMode);
+    editBtn.textContent = this.state.shelfEditMode ? "Done" : "Edit";
+
+    let books = [...shelf.books];
+    const query = this.state.shelfSearch.trim().toLowerCase();
+    if (query) {
+      books = books.filter(
+        (b) =>
+          b.title.toLowerCase().includes(query) ||
+          b.author.toLowerCase().includes(query) ||
+          b.isbn10.toLowerCase().includes(query) ||
+          b.isbn13.toLowerCase().includes(query)
+      );
+    }
+
+    if (this.state.shelfSort === "title") {
+      books.sort((a, b) => a.title.localeCompare(b.title));
+    } else if (this.state.shelfSort === "author") {
+      books.sort((a, b) => a.author.localeCompare(b.author));
+    } else if (this.state.shelfSort === "isbn") {
+      books.sort((a, b) => (a.isbn13 || a.isbn10).localeCompare(b.isbn13 || b.isbn10));
+    }
+
+    const rowsContainer = document.getElementById("shelf-rows-container");
+    const minRows = 3;
+    const rowCount = Math.max(minRows, Math.ceil(books.length / 3));
+    const fallbackCover = Artwork.blueBookFallback();
+
+    let rowsHtml = "";
+    for (let r = 0; r < rowCount; r++) {
+      const slice = books.slice(r * 3, r * 3 + 3);
+      const tilesHtml = slice
+        .map((book) => {
+          const originalIdx = shelf.books.indexOf(book);
+          const coverSrc = book.image || fallbackCover;
+          return `
+            <div class="book-tile" data-book-idx="${originalIdx}">
+              ${
+                this.state.shelfEditMode
+                  ? `<button type="button" class="book-delete-badge" data-del-idx="${originalIdx}" aria-label="Delete book">&times;</button>`
+                  : ""
+              }
+              <img class="book-cover-img" src="${this.#escapeAttr(coverSrc)}" alt="${this.#escapeAttr(book.title)}" onerror="this.src='${fallbackCover}'" />
+              <span class="book-tile-caption">${this.#escapeHtml(book.title)}</span>
+            </div>
+          `;
+        })
+        .join("");
+
+      rowsHtml += `
+        <div class="shelf-book-row">
+          <div class="shelf-books-grid">${tilesHtml}</div>
+          <div class="plank-unit">
+            <div class="plank-top"></div>
+            <div class="plank-front"></div>
+            <div class="plank-brackets">
+              <div class="plank-bracket"></div>
+              <div class="plank-bracket"></div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    rowsContainer.innerHTML = rowsHtml;
+
+    rowsContainer.querySelectorAll("[data-del-idx]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const idx = Number(btn.dataset.delIdx);
+        shelf.books.splice(idx, 1);
+        await this.repo.saveShelf(shelf);
+        this.renderShelfDetail();
+        this.showToast("Book removed from shelf.");
+      });
+    });
+
+    rowsContainer.querySelectorAll("[data-book-idx]").forEach((tile) => {
+      tile.addEventListener("click", () => {
+        if (this.state.shelfEditMode) return;
+        const idx = Number(tile.dataset.bookIdx);
+        const book = shelf.books[idx];
+        if (book) this.openBookResult(book);
+      });
+    });
+  }
+
+  renderResultScreen() {
+    const book = this.state.activeBook;
+    if (!book) return;
+
+    const fallbackCover = Artwork.blueBookFallback();
+    document.getElementById("result-cover-slot").innerHTML = `
+      <img src="${this.#escapeAttr(book.image || fallbackCover)}" alt="${this.#escapeAttr(book.title)}" onerror="this.src='${fallbackCover}'" />
+    `;
+    document.getElementById("result-book-title").textContent = book.title;
+    document.getElementById("result-book-author").textContent = `Author: ${book.author || "author"}`;
+    document.getElementById("result-book-isbn").textContent = `ISBN: ${book.isbn13 || book.isbn10 || "N/A"}`;
+
+    const match = this.findBookLocation(book);
+    const statusEl = document.getElementById("result-owned-status");
+    const flowOwned = document.getElementById("result-flow-owned");
+    const flowNew = document.getElementById("result-flow-new");
+
+    if (match) {
+      statusEl.textContent = `Currently in "${match.category}" shelf`;
+      statusEl.classList.remove("is-hidden");
+      flowOwned.classList.remove("is-hidden");
+      flowNew.classList.add("is-hidden");
+    } else {
+      statusEl.classList.add("is-hidden");
+      flowOwned.classList.add("is-hidden");
+      flowNew.classList.remove("is-hidden");
+      document.getElementById("existing-shelf-picker").classList.add("is-hidden");
+
+      const categories = [...this.shelves.keys()];
+      document.getElementById("existing-shelf-select").innerHTML = categories
+        .map(
+          (cat) =>
+            `<option value="${this.#escapeAttr(cat)}" ${cat === this.prefs.defaultShelf ? "selected" : ""}>${this.#escapeHtml(cat)}</option>`
+        )
+        .join("");
+    }
+  }
+
+  renderDrawers() {
+    const categories = [...this.shelves.keys()];
+
+    const jumpList = document.getElementById("quick-shelf-jump-list");
+    jumpList.innerHTML =
+      categories.length === 0
+        ? `<div class="quick-shelf-item">No shelves created yet</div>`
+        : categories
+            .map((cat) => {
+              const count = this.shelves.get(cat).books.length;
+              return `
+                <div class="quick-shelf-item" data-jump-shelf="${this.#escapeAttr(cat)}">
+                  <span>${this.#escapeHtml(cat)}</span>
+                  <span class="count-badge">${count}</span>
+                </div>
+              `;
+            })
+            .join("");
+
+    jumpList.querySelectorAll("[data-jump-shelf]").forEach((item) => {
+      item.addEventListener("click", () => {
+        this.state.activeShelf = item.dataset.jumpShelf;
+        this.closeDrawers();
+        this.navigate("shelf");
+      });
+    });
+
+    const optionsHtml =
+      categories.length === 0
+        ? `<option value="">No shelves yet</option>`
+        : categories.map((cat) => `<option value="${this.#escapeAttr(cat)}">${this.#escapeHtml(cat)}</option>`).join("");
+
+    document.getElementById("export-single-shelf-select").innerHTML = optionsHtml;
+    const defaultSelect = document.getElementById("pref-default-shelf");
+    defaultSelect.innerHTML = optionsHtml;
+    if (this.shelves.has(this.prefs.defaultShelf)) {
+      defaultSelect.value = this.prefs.defaultShelf;
+    }
+
+    document.getElementById("pref-sound-toggle").checked = this.prefs.soundEnabled;
+    document.getElementById("pref-vibrate-toggle").checked = this.prefs.vibrateEnabled;
+
+    const manageList = document.getElementById("manage-shelves-list");
+    manageList.innerHTML =
+      categories.length === 0
+        ? `<div class="manage-shelf-item">No shelves to manage</div>`
+        : categories
+            .map(
+              (cat) => `
+              <div class="manage-shelf-item">
+                <span>${this.#escapeHtml(cat)} (${this.shelves.get(cat).books.length})</span>
+                <div style="display:flex;gap:6px;">
+                  <button type="button" class="outline-pill-btn" data-rename-shelf="${this.#escapeAttr(cat)}">Rename</button>
+                  <button type="button" class="danger-outline-btn" style="padding:0 10px;" data-delete-shelf="${this.#escapeAttr(cat)}">&times;</button>
+                </div>
+              </div>
+            `
+            )
+            .join("");
+
+    manageList.querySelectorAll("[data-rename-shelf]").forEach((btn) => {
+      btn.addEventListener("click", () => this.promptRenameShelf(btn.dataset.renameShelf));
+    });
+
+    manageList.querySelectorAll("[data-delete-shelf]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const cat = btn.dataset.deleteShelf;
+        this.openConfirmModal("Delete Shelf", `Delete "${cat}" and all books inside it?`, async () => {
+          await this.repo.deleteShelf(cat);
+          this.shelves.delete(cat);
+          if (this.state.activeShelf === cat) {
+            this.state.activeShelf = this.shelves.size > 0 ? [...this.shelves.keys()][0] : "";
+          }
+          this.renderAll();
+          this.showToast(`Deleted "${cat}"`);
+        });
+      });
+    });
+  }
+
+  renderMasterSearch(query) {
+    const container = document.getElementById("master-search-results");
+    const q = query.trim().toLowerCase();
+    if (!q) {
+      container.innerHTML = "";
+      return;
+    }
+
+    const matches = [];
+    for (const [category, shelf] of this.shelves.entries()) {
+      for (const book of shelf.books) {
+        if (
+          book.title.toLowerCase().includes(q) ||
+          book.author.toLowerCase().includes(q) ||
+          book.isbn10.toLowerCase().includes(q) ||
+          book.isbn13.toLowerCase().includes(q)
+        ) {
+          matches.push({ category, book });
+        }
+      }
+    }
+
+    if (matches.length === 0) {
+      container.innerHTML = `<div class="master-result-item">No matching books found.</div>`;
+      return;
+    }
+
+    container.innerHTML = matches
+      .slice(0, 15)
+      .map(
+        ({ category, book }, i) => `
+        <div class="master-result-item" data-master-idx="${i}" style="cursor:pointer;">
+          <div>
+            <div>${this.#escapeHtml(book.title)}</div>
+            <small style="color:#a9655a;">in "${this.#escapeHtml(category)}"</small>
+          </div>
+        </div>
+      `
+      )
+      .join("");
+
+    container.querySelectorAll("[data-master-idx]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const { book } = matches[Number(el.dataset.masterIdx)];
+        this.closeDrawers();
+        this.openBookResult(book);
+      });
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // Camera Functions (HD Continuous-Autofocus Rear Lens + Book Barcode Formats)
+  // --------------------------------------------------------------------------
+  async toggleCamera() {
+    if (this.state.isCameraActive) {
+      this.stopCamera();
+    } else {
+      await this.startCamera();
+    }
+  }
+
+  async startCamera() {
+    if (!window.ZXing?.BrowserMultiFormatReader) {
+      this.showToast("Barcode scanner library unavailable. Use Title/ISBN search below.");
+      return;
+    }
+
+    const btnCamToggle = document.getElementById("btn-toggle-camera");
+    const cameraPlaceholder = document.getElementById("cameraPlaceholder");
+    const videoEl = document.getElementById("videoFeed");
+
+    const hints = new Map();
+    if (window.ZXing.DecodeHintType && window.ZXing.BarcodeFormat) {
+      hints.set(window.ZXing.DecodeHintType.POSSIBLE_FORMATS, [
+        window.ZXing.BarcodeFormat.EAN_13,
+        window.ZXing.BarcodeFormat.EAN_8,
+        window.ZXing.BarcodeFormat.UPC_A,
+        window.ZXing.BarcodeFormat.UPC_E,
+      ]);
+      hints.set(window.ZXing.DecodeHintType.TRY_HARDER, true);
+    }
+
+    this.state.codeReader = new window.ZXing.BrowserMultiFormatReader(hints, 250);
+    if (btnCamToggle) {
+      btnCamToggle.innerText = "stop camera";
+      btnCamToggle.classList.add("is-stop");
+    }
+    if (cameraPlaceholder) cameraPlaceholder.classList.add("is-hidden");
+    this.state.isCameraActive = true;
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          facingMode: { ideal: "environment" },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
+          focusMode: { ideal: "continuous" },
+        },
+      });
+
+      this.state.activeStream = stream;
+      videoEl.srcObject = stream;
+      await videoEl.play();
+
+      const track = stream.getVideoTracks()[0];
+      if (track?.getCapabilities && track?.applyConstraints) {
+        const caps = track.getCapabilities();
+        const advanced = [];
+        if (Array.isArray(caps.focusMode) && caps.focusMode.includes("continuous")) {
+          advanced.push({ focusMode: "continuous" });
+        }
+        if (caps.zoom) {
+          const targetZoom = Math.min(caps.zoom.max, Math.max(caps.zoom.min, 1.5));
+          advanced.push({ zoom: targetZoom });
+        }
+        if (advanced.length > 0) {
+          await track.applyConstraints({ advanced }).catch(() => {});
+        }
+      }
+
+      this.state.codeReader.decodeFromVideoElementContinuously(videoEl, (result) => {
+        if (result) {
+          const scannedCode = normalizeIsbn(result.text);
+          if (scannedCode.length >= 10) {
+            this.triggerScanFeedback();
+            this.stopCamera();
+            const lookupInput = document.getElementById("book-lookup-input");
+            if (lookupInput) lookupInput.value = scannedCode;
+            this.handleBookLookup(scannedCode);
+          }
+        }
+      });
+    } catch {
+      this.showToast("Camera permission denied or camera unavailable.");
+      this.stopCamera();
+    }
+  }
+
+  stopCamera() {
+    if (this.state.codeReader) {
+      this.state.codeReader.reset();
+      this.state.codeReader = null;
+    }
+    if (this.state.activeStream) {
+      this.state.activeStream.getTracks().forEach((t) => t.stop());
+      this.state.activeStream = null;
+    }
+    const videoEl = document.getElementById("videoFeed");
+    if (videoEl) videoEl.srcObject = null;
+
+    this.state.isCameraActive = false;
+
+    const cameraPlaceholder = document.getElementById("cameraPlaceholder");
+    const btnCamToggle = document.getElementById("btn-toggle-camera");
+    if (cameraPlaceholder) cameraPlaceholder.classList.remove("is-hidden");
+    if (btnCamToggle) {
+      btnCamToggle.innerText = "turn on camera";
+      btnCamToggle.classList.remove("is-stop");
+    }
+  }
+
+  triggerScanFeedback() {
+    if (this.prefs.vibrateEnabled && navigator.vibrate) {
+      navigator.vibrate(200);
+    }
+    if (this.prefs.soundEnabled) {
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.value = 880;
+        gain.gain.value = 0.08;
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.12);
+      } catch {
+        // Ignore audio policy restrictions
+      }
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // Unified Title & ISBN Lookup Handler
+  // --------------------------------------------------------------------------
+  async handleBookLookup(rawQuery) {
+    const query = String(rawQuery || "").trim();
+    if (!query) {
+      this.showToast("Enter a book title or ISBN.");
+      return;
+    }
+
+    const resultsBox = document.getElementById("title-search-results");
+
+    if (isLikelyIsbn(query)) {
+      const cleanIsbn = normalizeIsbn(query);
+      resultsBox.classList.add("is-hidden");
+      this.showToast(`Looking up ISBN ${cleanIsbn}...`);
+      const book = await lookupBookByIsbn(cleanIsbn);
+      this.openBookResult(book);
+      return;
+    }
+
+    this.showToast(`Searching "${query}"...`);
+    resultsBox.classList.remove("is-hidden");
+    resultsBox.innerHTML = `<div class="title-result-row"><div class="title-result-name">Searching books...</div></div>`;
+
+    const hits = await searchBooksByTitle(query);
+    this.state.titleSearchHits = hits;
+
+    if (hits.length === 0) {
+      resultsBox.innerHTML = `<div class="title-result-row"><div class="title-result-name">No books found for "${this.#escapeHtml(query)}".</div></div>`;
+      return;
+    }
+
+    const fallback = Artwork.blueBookFallback();
+    resultsBox.innerHTML = hits
+      .map(
+        (b, idx) => `
+        <button type="button" class="title-result-row" data-hit-idx="${idx}">
+          <img class="title-result-thumb" src="${this.#escapeAttr(b.image || fallback)}" alt="" onerror="this.src='${fallback}'" />
+          <div class="title-result-info">
+            <div class="title-result-name">${this.#escapeHtml(b.title)}</div>
+            <div class="title-result-sub">${this.#escapeHtml(b.author)}${b.isbn13 ? ` • ISBN ${this.#escapeHtml(b.isbn13)}` : ""}</div>
+          </div>
+        </button>
+      `
+      )
+      .join("");
+
+    resultsBox.querySelectorAll("[data-hit-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const chosen = this.state.titleSearchHits[Number(btn.dataset.hitIdx)];
+        if (chosen) this.openBookResult(chosen);
+      });
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // Shelf & Book Mutations
+  // --------------------------------------------------------------------------
+  findBookLocation(book) {
+    if (!book) return null;
+    const targetIsbn = normalizeIsbn(book.isbn13 || book.isbn10);
+    const targetTitle = book.title.trim().toLowerCase();
+
+    for (const [category, shelf] of this.shelves.entries()) {
+      const index = shelf.books.findIndex((item) => {
+        const itemIsbn = normalizeIsbn(item.isbn13 || item.isbn10);
+        if (targetIsbn && itemIsbn && targetIsbn === itemIsbn) return true;
+        return item.title.trim().toLowerCase() === targetTitle;
+      });
+      if (index !== -1) {
+        return { category, index };
+      }
+    }
+    return null;
+  }
+
+  openBookResult(book) {
+    this.state.activeBook = book;
+    this.navigate("result");
+  }
+
+  async addBookToShelf(category, book) {
+    let shelf = this.shelves.get(category);
+    if (!shelf) {
+      shelf = { category, books: [], updatedAt: Date.now() };
+      this.shelves.set(category, shelf);
+    }
+    shelf.books.push(book);
+    await this.repo.saveShelf(shelf);
+    this.state.activeShelf = category;
+    this.showToast(`Added to "${category}"!`);
+    this.renderResultScreen();
+    this.renderDrawers();
+  }
+
+  promptCreateShelf(onCreated) {
+    this.openInputModal("Create New Shelf", "Enter category name (e.g., Manga, Sci-Fi):", "", async (name) => {
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      if (this.shelves.has(trimmed)) {
+        this.showToast(`Shelf "${trimmed}" already exists.`);
+        return;
+      }
+      const record = { category: trimmed, books: [], updatedAt: Date.now() };
+      await this.repo.saveShelf(record);
+      this.shelves.set(trimmed, record);
+      if (!this.state.activeShelf) this.state.activeShelf = trimmed;
+      this.renderAll();
+      this.showToast(`Created "${trimmed}" shelf!`);
+      if (onCreated) await onCreated(trimmed);
+    });
+  }
+
+  promptRenameShelf(oldCategory) {
+    this.openInputModal("Rename Shelf", `Rename "${oldCategory}" to:`, oldCategory, async (newName) => {
+      const trimmed = newName.trim();
+      if (!trimmed || trimmed === oldCategory) return;
+      if (this.shelves.has(trimmed)) {
+        this.showToast(`Shelf "${trimmed}" already exists.`);
+        return;
+      }
+      const existing = this.shelves.get(oldCategory);
+      await this.repo.deleteShelf(oldCategory);
+      this.shelves.delete(oldCategory);
+
+      const updated = { category: trimmed, books: existing.books, updatedAt: Date.now() };
+      await this.repo.saveShelf(updated);
+      this.shelves.set(trimmed, updated);
+
+      if (this.state.activeShelf === oldCategory) {
+        this.state.activeShelf = trimmed;
+      }
+      this.renderAll();
+      this.showToast(`Renamed to "${trimmed}"`);
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // JSON Backup & Restore
+  // --------------------------------------------------------------------------
+  exportJson(singleCategory) {
+    const payload = {};
+    if (singleCategory && this.shelves.has(singleCategory)) {
+      payload[singleCategory] = this.shelves.get(singleCategory).books;
+    } else {
+      for (const [cat, shelf] of this.shelves.entries()) {
+        payload[cat] = shelf.books;
+      }
+    }
+
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = singleCategory ? `book-keeper-${singleCategory}.json` : "book-keeper-library.json";
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async importJsonFile(file) {
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (!parsed || typeof parsed !== "object") throw new Error("Invalid JSON");
+
+      for (const [category, books] of Object.entries(parsed)) {
+        if (!Array.isArray(books)) continue;
+        const existing = this.shelves.get(category) || { category, books: [], updatedAt: Date.now() };
+        const seenKeys = new Set(
+          existing.books.map((b) => normalizeIsbn(b.isbn13 || b.isbn10) || b.title.toLowerCase())
+        );
+
+        for (const rawBook of books) {
+          if (!rawBook?.title) continue;
+          const key = normalizeIsbn(rawBook.isbn13 || rawBook.isbn10) || rawBook.title.toLowerCase();
+          if (!seenKeys.has(key)) {
+            existing.books.push({
+              title: String(rawBook.title),
+              author: String(rawBook.author || "Unknown Author"),
+              image: String(rawBook.image || ""),
+              isbn10: String(rawBook.isbn10 || ""),
+              isbn13: String(rawBook.isbn13 || ""),
+            });
+            seenKeys.add(key);
+          }
+        }
+
+        await this.repo.saveShelf(existing);
+        this.shelves.set(category, existing);
+      }
+
+      this.renderAll();
+      this.showToast("Collection merged successfully!");
+    } catch {
+      this.showToast("Could not import JSON file.");
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // Modals, Toast & Escaping Helpers
+  // --------------------------------------------------------------------------
+  openInputModal(title, message, initialValue, onConfirm) {
+    const modal = document.getElementById("app-modal");
+    const msgEl = document.getElementById("modal-message");
+    const inputEl = document.getElementById("modal-input");
+
+    document.getElementById("modal-title").textContent = title;
+    msgEl.textContent = message;
+    msgEl.classList.remove("is-hidden");
+    inputEl.value = initialValue;
+    inputEl.classList.remove("is-hidden");
+    modal.classList.remove("is-hidden");
+    inputEl.focus();
+
+    const cleanup = () => {
+      modal.classList.add("is-hidden");
+      confirmBtn.removeEventListener("click", handleConfirm);
+      cancelBtn.removeEventListener("click", cleanup);
+    };
+
+    const handleConfirm = async () => {
+      const val = inputEl.value;
+      cleanup();
+      await onConfirm(val);
+    };
+
+    const confirmBtn = document.getElementById("btn-modal-confirm");
+    const cancelBtn = document.getElementById("btn-modal-cancel");
+    confirmBtn.addEventListener("click", handleConfirm);
+    cancelBtn.addEventListener("click", cleanup);
+  }
+
+  openConfirmModal(title, message, onConfirm) {
+    const modal = document.getElementById("app-modal");
+    const msgEl = document.getElementById("modal-message");
+    const inputEl = document.getElementById("modal-input");
+
+    document.getElementById("modal-title").textContent = title;
+    msgEl.textContent = message;
+    msgEl.classList.remove("is-hidden");
+    inputEl.classList.add("is-hidden");
+    modal.classList.remove("is-hidden");
+
+    const cleanup = () => {
+      modal.classList.add("is-hidden");
+      confirmBtn.removeEventListener("click", handleConfirm);
+      cancelBtn.removeEventListener("click", cleanup);
+    };
+
+    const handleConfirm = async () => {
+      cleanup();
+      await onConfirm();
+    };
+
+    const confirmBtn = document.getElementById("btn-modal-confirm");
+    const cancelBtn = document.getElementById("btn-modal-cancel");
+    confirmBtn.addEventListener("click", handleConfirm);
+    cancelBtn.addEventListener("click", cleanup);
+  }
+
+  showToast(message) {
+    const toast = document.getElementById("toast");
+    toast.textContent = message;
+    toast.classList.add("is-visible");
+    clearTimeout(this._toastTimer);
+    this._toastTimer = setTimeout(() => toast.classList.remove("is-visible"), 2600);
+  }
+
+  #escapeHtml(str) {
+    return String(str)
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;");
+  }
+
+  #escapeAttr(str) {
+    return this.#escapeHtml(str).replaceAll("'", "&#39;");
+  }
+}
+
+// Bootstrap Application & Register PWA Service Worker
+window.addEventListener("DOMContentLoaded", () => {
+  const app = new BookKeeperApp();
+  app.init();
+
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
+});
