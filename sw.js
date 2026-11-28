@@ -7,7 +7,7 @@ const APP_SHELL = [
   "/manifest.json",
   "/appLogo.png",
   "/launchLogo.png",
-  "/sleepingCapy.png",
+  "/sleepyCapy.png",
   "/coolCapy.png",
   "/moneyCapy.png",
   "/peekingCapy.png"
