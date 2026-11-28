@@ -963,7 +963,7 @@ class BookKeeperApp {
   }
 
   // --------------------------------------------------------------------------
-  // Camera Functions (HD Continuous-Autofocus Rear Lens + Book Barcode Formats)
+  // Camera Functions (HD Continuous-Autofocus Rear Lens + Safe Restart)
   // --------------------------------------------------------------------------
   async toggleCamera() {
     if (this.state.isCameraActive) {
@@ -978,6 +978,9 @@ class BookKeeperApp {
       this.showToast("Barcode scanner library unavailable. Use Title/ISBN search below.");
       return;
     }
+
+    // Clean up any leftover stream before starting a fresh one
+    this.stopCamera();
 
     const btnCamToggle = document.getElementById("btn-toggle-camera");
     const cameraPlaceholder = document.getElementById("cameraPlaceholder");
@@ -994,7 +997,6 @@ class BookKeeperApp {
       hints.set(window.ZXing.DecodeHintType.TRY_HARDER, true);
     }
 
-    this.state.codeReader = new window.ZXing.BrowserMultiFormatReader(hints, 250);
     if (btnCamToggle) {
       btnCamToggle.innerText = "stop camera";
       btnCamToggle.classList.add("is-stop");
@@ -1009,12 +1011,12 @@ class BookKeeperApp {
           facingMode: { ideal: "environment" },
           width: { ideal: 1920 },
           height: { ideal: 1080 },
-          focusMode: { ideal: "continuous" },
         },
       });
 
       this.state.activeStream = stream;
       videoEl.srcObject = stream;
+      videoEl.setAttribute("playsinline", "true");
       await videoEl.play();
 
       const track = stream.getVideoTracks()[0];
@@ -1033,6 +1035,7 @@ class BookKeeperApp {
         }
       }
 
+      this.state.codeReader = new window.ZXing.BrowserMultiFormatReader(hints, 250);
       this.state.codeReader.decodeFromVideoElementContinuously(videoEl, (result) => {
         if (result) {
           const scannedCode = normalizeIsbn(result.text);
@@ -1045,23 +1048,39 @@ class BookKeeperApp {
           }
         }
       });
-    } catch {
-      this.showToast("Camera permission denied or camera unavailable.");
+    } catch (err) {
+      const msg =
+        err?.name === "NotAllowedError"
+          ? "Camera permission denied in browser settings."
+          : `Camera error: ${err?.message || "unable to start camera"}`;
+      this.showToast(msg);
       this.stopCamera();
     }
   }
 
   stopCamera() {
-    if (this.state.codeReader) {
-      this.state.codeReader.reset();
-      this.state.codeReader = null;
-    }
+    // 1. Stop hardware camera tracks first so the OS releases the lens cleanly
     if (this.state.activeStream) {
       this.state.activeStream.getTracks().forEach((t) => t.stop());
       this.state.activeStream = null;
     }
+
+    // 2. Clear the video element source before resetting ZXing
     const videoEl = document.getElementById("videoFeed");
-    if (videoEl) videoEl.srcObject = null;
+    if (videoEl) {
+      videoEl.pause();
+      videoEl.srcObject = null;
+    }
+
+    // 3. Safely tear down ZXing decoder loop
+    if (this.state.codeReader) {
+      try {
+        this.state.codeReader.reset();
+      } catch {
+        // Ignore ZXing internal reset error after stream stop
+      }
+      this.state.codeReader = null;
+    }
 
     this.state.isCameraActive = false;
 
