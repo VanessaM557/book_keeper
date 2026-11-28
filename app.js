@@ -1,6 +1,6 @@
 /**
  * Book Keeper (Spinda's Bookshelf App)
- * Clean-slate IndexedDB storage, GameScouter-style ZXing EAN-13 scanner with zoom/torch,
+ * Clean-slate IndexedDB storage, GameScouter-style ZXing camera scanner (zoom: 2.0, no flash/moving bar),
  * and unified Title + ISBN Search.
  */
 
@@ -309,7 +309,6 @@ async function searchBooksByTitle(query) {
   const trimmed = String(query || "").trim();
   if (!trimmed) return [];
 
-  // Query OpenLibrary Search API for fast title/author matches with covers and ISBNs
   const url = `https://openlibrary.org/search.json?q=${encodeURIComponent(trimmed)}&limit=8&fields=title,author_name,isbn,cover_i`;
   const res = await fetch(url);
   if (!res.ok) return [];
@@ -349,12 +348,8 @@ class BookKeeperApp {
       shelfSearch: "",
       shelfSort: "default",
       shelfEditMode: false,
-      cameraActive: false,
+      isCameraActive: false,
       codeReader: null,
-      activeTrack: null,
-      torchOn: false,
-      zoomLevel: 1.5,
-      selectedDeviceId: "",
       manualCoverDataUrl: "",
       activeBook: null,
       titleSearchHits: [],
@@ -466,19 +461,8 @@ class BookKeeperApp {
       this.renderMasterSearch("");
     });
 
-    // CapyScanner Camera, Zoom & Torch
+    // CapyScanner Camera Toggle (GameScouter pattern)
     document.getElementById("btn-toggle-camera").addEventListener("click", () => this.toggleCamera());
-    document.getElementById("camera-zoom-slider").addEventListener("input", (e) => {
-      this.applyCameraZoom(parseFloat(e.target.value));
-    });
-    document.getElementById("btn-toggle-torch").addEventListener("click", () => this.toggleTorch());
-    document.getElementById("camera-device-select").addEventListener("change", async (e) => {
-      this.state.selectedDeviceId = e.target.value;
-      if (this.state.cameraActive) {
-        this.stopCamera();
-        await this.startCamera();
-      }
-    });
 
     // Unified Title & ISBN Search
     const lookupInput = document.getElementById("book-lookup-input");
@@ -576,7 +560,11 @@ class BookKeeperApp {
       });
     });
 
-    document.getElementById("btn-return-scanner").addEventListener("click", () => this.navigate("scan"));
+    // Floating Camera Button: Return to CapyScanner & Auto-Start Camera (matches GameScouter)
+    document.getElementById("btn-return-scanner").addEventListener("click", () => {
+      this.navigate("scan");
+      this.startCamera();
+    });
 
     // Settings Backup, Restore & Preferences
     document.getElementById("btn-export-full").addEventListener("click", () => this.exportJson(null));
@@ -622,7 +610,7 @@ class BookKeeperApp {
   // Navigation & Drawers
   // --------------------------------------------------------------------------
   navigate(screen) {
-    if (screen !== "scan" && this.state.cameraActive) {
+    if (screen !== "scan" && this.state.isCameraActive) {
       this.stopCamera();
     }
     this.state.screen = screen;
@@ -1011,165 +999,67 @@ class BookKeeperApp {
   }
 
   // --------------------------------------------------------------------------
-  // GameScouter-Style Camera Scanner (EAN_13 Hints, Autofocus, Zoom & Torch)
+  // Camera Functions (Direct Game Scouter Implementation)
   // --------------------------------------------------------------------------
   async toggleCamera() {
-    if (this.state.cameraActive) {
+    if (this.state.isCameraActive) {
       this.stopCamera();
-      return;
+    } else {
+      await this.startCamera();
     }
-    await this.startCamera();
   }
 
   async startCamera() {
     if (!window.ZXing?.BrowserMultiFormatReader) {
-      this.showToast("Barcode engine unavailable. Use Quick Title & ISBN Search below.");
+      this.showToast("Barcode scanner library unavailable. Use Title/ISBN search below.");
       return;
     }
 
+    const btnCamToggle = document.getElementById("btn-toggle-camera");
+    const cameraPlaceholder = document.getElementById("cameraPlaceholder");
+
+    this.state.codeReader = new window.ZXing.BrowserMultiFormatReader();
+    if (btnCamToggle) {
+      btnCamToggle.innerText = "stop camera";
+      btnCamToggle.classList.add("is-stop");
+    }
+    if (cameraPlaceholder) cameraPlaceholder.classList.add("is-hidden");
+    this.state.isCameraActive = true;
+
     try {
-      // Configure ZXing specifically for 1D Book Barcodes (EAN-13 / UPC-A) with TRY_HARDER
-      const hints = new Map();
-      hints.set(window.ZXing.DecodeHintType.POSSIBLE_FORMATS, [
-        window.ZXing.BarcodeFormat.EAN_13,
-        window.ZXing.BarcodeFormat.EAN_8,
-        window.ZXing.BarcodeFormat.UPC_A,
-        window.ZXing.BarcodeFormat.UPC_E,
-      ]);
-      hints.set(window.ZXing.DecodeHintType.TRY_HARDER, true);
+      const videoDevices = await this.state.codeReader.getVideoInputDevices();
+      const rearCam =
+        videoDevices.length > 1
+          ? videoDevices[videoDevices.length - 1].deviceId
+          : videoDevices[0]?.deviceId;
 
-      this.state.codeReader = new window.ZXing.BrowserMultiFormatReader(hints, 120);
-      this.state.cameraActive = true;
-
-      const scannerBox = document.getElementById("scanner-box");
-      scannerBox.classList.add("is-live");
-      document.getElementById("barcode-placeholder").classList.add("is-hidden");
-      document.getElementById("scanner-video-wrap").classList.remove("is-hidden");
-      document.getElementById("btn-toggle-camera").textContent = "turn off camera";
-
-      // Populate rear camera list if multiple cameras exist
-      await this.#populateCameraDevices();
-
-      const videoConstraints = this.state.selectedDeviceId
-        ? {
-            deviceId: { exact: this.state.selectedDeviceId },
-            width: { ideal: 1920 },
-            height: { ideal: 1080 },
-            focusMode: { ideal: "continuous" },
-          }
-        : {
-            facingMode: { ideal: "environment" },
-            width: { ideal: 1920 },
-            height: { ideal: 1080 },
-            focusMode: { ideal: "continuous" },
-          };
-
-      const videoEl = document.getElementById("scanner-video");
-      let scanLocked = false;
-
-      await this.state.codeReader.decodeFromConstraints(
-        { audio: false, video: videoConstraints },
-        videoEl,
-        (result) => {
-          if (result && !scanLocked) {
-            const rawCode = result.getText();
-            const cleanCode = normalizeIsbn(rawCode);
-            if (cleanCode.length >= 10) {
-              scanLocked = true;
-              this.triggerScanFeedback();
-              this.stopCamera();
-              this.handleBookLookup(cleanCode);
+      this.state.codeReader.decodeFromVideoDevice(rearCam, "videoFeed", async (result) => {
+        if (this.state.codeReader && this.state.codeReader.stream) {
+          const track = this.state.codeReader.stream.getVideoTracks()[0];
+          const capabilities = track.getCapabilities ? track.getCapabilities() : {};
+          if (capabilities.zoom) {
+            try {
+              await track.applyConstraints({ advanced: [{ zoom: 2.0 }] });
+            } catch {
+              // Ignore if device rejects zoom constraint
             }
           }
         }
-      );
 
-      // Attach track capabilities (Hardware Zoom & Torch) once stream starts
-      setTimeout(() => this.#configureActiveVideoTrack(videoEl), 350);
+        if (result) {
+          const scannedCode = normalizeIsbn(result.text);
+          if (scannedCode.length >= 10) {
+            this.triggerScanFeedback();
+            this.stopCamera();
+            const lookupInput = document.getElementById("book-lookup-input");
+            if (lookupInput) lookupInput.value = scannedCode;
+            this.handleBookLookup(scannedCode);
+          }
+        }
+      });
     } catch {
+      this.showToast("Camera permission denied or camera unavailable.");
       this.stopCamera();
-      this.showToast("Could not access camera. Check permissions or use Title/ISBN Search.");
-    }
-  }
-
-  async #populateCameraDevices() {
-    try {
-      const devices = await this.state.codeReader.listVideoInputDevices();
-      const select = document.getElementById("camera-device-select");
-      if (devices.length <= 1) {
-        select.classList.add("is-hidden");
-        return;
-      }
-      select.classList.remove("is-hidden");
-      select.innerHTML = devices
-        .map((d, idx) => {
-          const label = d.label || `Camera ${idx + 1}`;
-          return `<option value="${this.#escapeAttr(d.deviceId)}">${this.#escapeHtml(label)}</option>`;
-        })
-        .join("");
-
-      if (!this.state.selectedDeviceId) {
-        const backCam = devices.find((d) => /back|rear|environment/i.test(d.label));
-        this.state.selectedDeviceId = backCam ? backCam.deviceId : devices[devices.length - 1].deviceId;
-      }
-      select.value = this.state.selectedDeviceId;
-    } catch {
-      // Ignore device enumeration errors
-    }
-  }
-
-  async #configureActiveVideoTrack(videoEl) {
-    const stream = videoEl.srcObject;
-    const track = stream?.getVideoTracks?.()[0];
-    if (!track) return;
-
-    this.state.activeTrack = track;
-    const caps = track.getCapabilities ? track.getCapabilities() : {};
-
-    // Enable Torch button if device supports flash
-    const torchBtn = document.getElementById("btn-toggle-torch");
-    torchBtn.classList.toggle("is-hidden", !caps.torch);
-
-    // Apply default 1.5x zoom so small ISBN barcodes fill the reticle
-    const slider = document.getElementById("camera-zoom-slider");
-    if (caps.zoom) {
-      slider.min = String(caps.zoom.min || 1);
-      slider.max = String(Math.min(4, caps.zoom.max || 3));
-      slider.step = String(caps.zoom.step || 0.1);
-    }
-    slider.value = String(this.state.zoomLevel);
-    await this.applyCameraZoom(this.state.zoomLevel);
-  }
-
-  async applyCameraZoom(zoomValue) {
-    this.state.zoomLevel = zoomValue;
-    document.getElementById("zoom-readout").textContent = `${zoomValue.toFixed(1)}x`;
-
-    const videoEl = document.getElementById("scanner-video");
-    const track = this.state.activeTrack;
-    const caps = track?.getCapabilities ? track.getCapabilities() : {};
-
-    if (track && caps.zoom) {
-      try {
-        await track.applyConstraints({ advanced: [{ zoom: zoomValue }] });
-        videoEl.style.transform = "scale(1)";
-        return;
-      } catch {
-        // Fallback to CSS zoom if hardware zoom rejects
-      }
-    }
-    videoEl.style.transform = `scale(${zoomValue})`;
-  }
-
-  async toggleTorch() {
-    const track = this.state.activeTrack;
-    if (!track) return;
-    this.state.torchOn = !this.state.torchOn;
-    try {
-      await track.applyConstraints({ advanced: [{ torch: this.state.torchOn }] });
-      document.getElementById("btn-toggle-torch").classList.toggle("is-on", this.state.torchOn);
-    } catch {
-      this.state.torchOn = false;
     }
   }
 
@@ -1178,22 +1068,20 @@ class BookKeeperApp {
       this.state.codeReader.reset();
       this.state.codeReader = null;
     }
-    this.state.activeTrack = null;
-    this.state.torchOn = false;
-    this.state.cameraActive = false;
+    this.state.isCameraActive = false;
 
-    const videoEl = document.getElementById("scanner-video");
-    videoEl.style.transform = "scale(1)";
-    document.getElementById("scanner-box").classList.remove("is-live");
-    document.getElementById("scanner-video-wrap").classList.add("is-hidden");
-    document.getElementById("btn-toggle-torch").classList.remove("is-on");
-    document.getElementById("barcode-placeholder").classList.remove("is-hidden");
-    document.getElementById("btn-toggle-camera").textContent = "turn on camera";
+    const cameraPlaceholder = document.getElementById("cameraPlaceholder");
+    const btnCamToggle = document.getElementById("btn-toggle-camera");
+    if (cameraPlaceholder) cameraPlaceholder.classList.remove("is-hidden");
+    if (btnCamToggle) {
+      btnCamToggle.innerText = "turn on camera";
+      btnCamToggle.classList.remove("is-stop");
+    }
   }
 
   triggerScanFeedback() {
     if (this.prefs.vibrateEnabled && navigator.vibrate) {
-      navigator.vibrate(120);
+      navigator.vibrate(200);
     }
     if (this.prefs.soundEnabled) {
       try {
@@ -1234,7 +1122,6 @@ class BookKeeperApp {
       return;
     }
 
-    // Otherwise run Title / Keyword search
     this.showToast(`Searching "${query}"...`);
     resultsBox.classList.remove("is-hidden");
     resultsBox.innerHTML = `<div class="title-result-row"><div class="title-result-name">Searching books...</div></div>`;

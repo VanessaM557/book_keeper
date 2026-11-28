@@ -82,32 +82,16 @@
         <div id="shelf-rows-container" class="shelf-rows-container"></div>
       </section>
 
-      <!-- 3. CAPYSCANNER VIEW -->
+      <!-- 3. CAPYSCANNER VIEW (Clean GameScouter-style Camera + Title/ISBN Search) -->
       <section id="view-scan" class="screen-view" aria-label="CapyScanner">
         <h2 class="scan-heading">CapyScanner</h2>
 
-        <!-- Tier 1: GameScouter-Style Camera Barcode Box -->
+        <!-- Tier 1: Clean Camera Barcode Box -->
         <div class="scanner-stage">
           <div id="scanner-box" class="scanner-box">
-            <div id="barcode-placeholder" class="barcode-bars" aria-hidden="true"></div>
-            <div id="scanner-video-wrap" class="scanner-video-wrap is-hidden">
-              <video id="scanner-video" playsinline muted autoplay></video>
-              <div class="scanner-reticle">
-                <span class="reticle-corner tl"></span>
-                <span class="reticle-corner tr"></span>
-                <span class="reticle-corner bl"></span>
-                <span class="reticle-corner br"></span>
-                <div class="scanner-laser"></div>
-                <span class="scanner-hint-text">Center ISBN barcode inside box</span>
-              </div>
-              <div class="scanner-hud-top">
-                <select id="camera-device-select" class="hud-select is-hidden" aria-label="Select camera"></select>
-                <button type="button" id="btn-toggle-torch" class="hud-pill-btn is-hidden">Flash</button>
-              </div>
-              <div class="scanner-hud-bottom">
-                <span id="zoom-readout" class="zoom-badge">1.5x</span>
-                <input type="range" id="camera-zoom-slider" min="1" max="3" step="0.1" value="1.5" aria-label="Camera zoom" />
-              </div>
+            <video id="videoFeed" playsinline muted></video>
+            <div id="cameraPlaceholder" class="camera-placeholder" aria-hidden="true">
+              <div id="barcode-placeholder" class="barcode-bars"></div>
             </div>
           </div>
           <div id="peeking-capy-slot" class="peeking-capy-slot" aria-hidden="true"></div>
@@ -115,7 +99,7 @@
 
         <button id="btn-toggle-camera" class="peach-block-btn">turn on camera</button>
 
-        <!-- Tier 2: Quick Title & ISBN Search (Open by Default) -->
+        <!-- Tier 2: Quick Title & ISBN Search -->
         <div class="lookup-card">
           <div class="lookup-card-header">QUICK TITLE &amp; ISBN LOOK UP</div>
           <form id="quick-search-form" class="isbn-lookup-row" novalidate>
@@ -197,7 +181,7 @@
           <button id="btn-add-to-new-shelf" class="peach-large-btn">add to new shelf</button>
         </div>
 
-        <!-- Quick Return to CapyScanner -->
+        <!-- Quick Return to CapyScanner & Auto-Start Camera -->
         <button id="btn-return-scanner" class="fab-camera-btn" aria-label="Return to CapyScanner">
           <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
@@ -287,7 +271,7 @@
           <button id="btn-clear-all-data" class="danger-outline-btn full-width">Clear Local Data</button>
         </div>
 
-        <p class="version-note">Book Keeper v1.1.0 &bull; Local IndexedDB</p>
+        <p class="version-note">Book Keeper v1.2.0 &bull; Local IndexedDB</p>
       </div>
     </aside>
 
@@ -308,8 +292,8 @@
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
   </div>
 
-  <!-- ZXing Browser Barcode Library -->
-  <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
+  <!-- ZXing Browser Barcode Library (Same build as Game Scouter) -->
+  <script src="https://unpkg.com/@zxing/library@latest"></script>
   <script type="module" src="./app.js"></script>
 </body>
 </html>

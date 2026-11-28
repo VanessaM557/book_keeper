@@ -437,7 +437,7 @@ body {
   z-index: 5;
 }
 
-/* 3. CapyScanner Screen (GameScouter-Style Viewfinder + Title Search) */
+/* 3. CapyScanner Screen (Clean GameScouter Viewfinder) */
 .scan-heading {
   margin: 4px 0 14px;
   text-align: center;
@@ -452,26 +452,33 @@ body {
 }
 
 .scanner-box {
-  height: 132px;
+  height: 190px;
   border: 4px solid var(--peach);
-  background: #ffffff;
+  background: #000000;
   position: relative;
   overflow: hidden;
+}
+
+.scanner-box video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.camera-placeholder {
+  position: absolute;
+  inset: 0;
+  background: #ffffff;
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: height 0.25s ease;
-}
-
-.scanner-box.is-live {
-  height: 256px;
-  background: #120e0c;
-  border-color: var(--peach-dark);
+  z-index: 2;
 }
 
 .barcode-bars {
   width: 84%;
-  height: 82px;
+  height: 112px;
   display: flex;
   align-items: stretch;
   justify-content: space-between;
@@ -480,147 +487,6 @@ body {
 .barcode-bar {
   background: var(--peach);
   height: 100%;
-}
-
-.scanner-video-wrap {
-  position: absolute;
-  inset: 0;
-  background: #120e0c;
-  overflow: hidden;
-}
-
-.scanner-video-wrap video {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  transform-origin: center center;
-  transition: transform 0.12s ease-out;
-}
-
-/* GameScouter Target Reticle */
-.scanner-reticle {
-  position: absolute;
-  left: 10%;
-  right: 10%;
-  top: 24%;
-  bottom: 24%;
-  box-shadow: 0 0 0 999px rgba(0, 0, 0, 0.36);
-  pointer-events: none;
-}
-
-.reticle-corner {
-  position: absolute;
-  width: 18px;
-  height: 18px;
-  border-color: #f6c84c;
-  border-style: solid;
-}
-
-.reticle-corner.tl {
-  top: -2px;
-  left: -2px;
-  border-width: 3px 0 0 3px;
-}
-
-.reticle-corner.tr {
-  top: -2px;
-  right: -2px;
-  border-width: 3px 3px 0 0;
-}
-
-.reticle-corner.bl {
-  bottom: -2px;
-  left: -2px;
-  border-width: 0 0 3px 3px;
-}
-
-.reticle-corner.br {
-  bottom: -2px;
-  right: -2px;
-  border-width: 0 3px 3px 0;
-}
-
-.scanner-laser {
-  position: absolute;
-  left: 4%;
-  right: 4%;
-  top: 50%;
-  height: 2px;
-  background: #ff4d4d;
-  box-shadow: 0 0 8px #ff4d4d;
-  animation: laserPulse 1.8s infinite ease-in-out;
-}
-
-@keyframes laserPulse {
-  0%, 100% { transform: translateY(-14px); opacity: 0.85; }
-  50% { transform: translateY(14px); opacity: 1; }
-}
-
-.scanner-hint-text {
-  position: absolute;
-  bottom: -22px;
-  left: 0;
-  right: 0;
-  text-align: center;
-  color: #ffffff;
-  font-size: 0.74rem;
-  font-weight: 700;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
-}
-
-.scanner-hud-top {
-  position: absolute;
-  top: 8px;
-  left: 8px;
-  right: 8px;
-  display: flex;
-  justify-content: space-between;
-  gap: 6px;
-  z-index: 6;
-}
-
-.hud-select,
-.hud-pill-btn {
-  height: 28px;
-  border-radius: 14px;
-  border: 1px solid rgba(255, 255, 255, 0.45);
-  background: rgba(24, 19, 17, 0.75);
-  color: #ffffff;
-  font-family: var(--font-rounded);
-  font-size: 0.75rem;
-  font-weight: 700;
-  padding: 0 10px;
-}
-
-.hud-pill-btn.is-on {
-  background: #f6c84c;
-  color: #2b211d;
-}
-
-.scanner-hud-bottom {
-  position: absolute;
-  bottom: 8px;
-  left: 12px;
-  right: 12px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  background: rgba(24, 19, 17, 0.72);
-  padding: 4px 10px;
-  border-radius: 16px;
-  z-index: 6;
-}
-
-.zoom-badge {
-  color: #f6c84c;
-  font-size: 0.78rem;
-  font-weight: 700;
-  min-width: 32px;
-}
-
-.scanner-hud-bottom input[type="range"] {
-  flex: 1;
-  accent-color: #f6c84c;
 }
 
 .peeking-capy-slot {
@@ -644,6 +510,11 @@ body {
   font-size: 1.35rem;
   font-weight: 600;
   cursor: pointer;
+}
+
+.peach-block-btn.is-stop {
+  background: var(--terracotta);
+  color: #ffffff;
 }
 
 /* Quick Title & ISBN Search Card */
