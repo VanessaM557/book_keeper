@@ -1,6 +1,6 @@
 /**
  * Book Keeper (Spinda's Bookshelf App)
- * Clean-slate IndexedDB storage, 1080p continuous-autofocus ZXing barcode scanner,
+ * Clean-slate IndexedDB storage, hardware-accelerated BarcodeDetector + ZXing fallback,
  * unified Title + ISBN Search, custom Capybara PNG illustrations, and PWA Service Worker registration.
  */
 
@@ -314,6 +314,7 @@ class BookKeeperApp {
       isCameraActive: false,
       codeReader: null,
       activeStream: null,
+      scanRafId: null,
       manualCoverDataUrl: "",
       activeBook: null,
       titleSearchHits: [],
@@ -963,7 +964,7 @@ class BookKeeperApp {
   }
 
   // --------------------------------------------------------------------------
-  // Camera Functions (HD Continuous-Autofocus Rear Lens + Safe Restart)
+  // Camera Functions (Native BarcodeDetector + ZXing Fallback + Safe Restart)
   // --------------------------------------------------------------------------
   async toggleCamera() {
     if (this.state.isCameraActive) {
@@ -974,28 +975,12 @@ class BookKeeperApp {
   }
 
   async startCamera() {
-    if (!window.ZXing?.BrowserMultiFormatReader) {
-      this.showToast("Barcode scanner library unavailable. Use Title/ISBN search below.");
-      return;
-    }
-
-    // Clean up any leftover stream before starting a fresh one
     this.stopCamera();
 
     const btnCamToggle = document.getElementById("btn-toggle-camera");
     const cameraPlaceholder = document.getElementById("cameraPlaceholder");
     const videoEl = document.getElementById("videoFeed");
-
-    const hints = new Map();
-    if (window.ZXing.DecodeHintType && window.ZXing.BarcodeFormat) {
-      hints.set(window.ZXing.DecodeHintType.POSSIBLE_FORMATS, [
-        window.ZXing.BarcodeFormat.EAN_13,
-        window.ZXing.BarcodeFormat.EAN_8,
-        window.ZXing.BarcodeFormat.UPC_A,
-        window.ZXing.BarcodeFormat.UPC_E,
-      ]);
-      hints.set(window.ZXing.DecodeHintType.TRY_HARDER, true);
-    }
+    const scannerBox = document.getElementById("scanner-box");
 
     if (btnCamToggle) {
       btnCamToggle.innerText = "stop camera";
@@ -1004,13 +989,23 @@ class BookKeeperApp {
     if (cameraPlaceholder) cameraPlaceholder.classList.add("is-hidden");
     this.state.isCameraActive = true;
 
+    let guideLine = document.getElementById("scan-guide-line");
+    if (!guideLine && scannerBox) {
+      guideLine = document.createElement("div");
+      guideLine.id = "scan-guide-line";
+      guideLine.style.cssText =
+        "position:absolute;left:8%;right:8%;top:50%;height:2px;background:rgba(227,179,141,0.9);box-shadow:0 0 8px #E3B38D;pointer-events:none;z-index:3;";
+      scannerBox.appendChild(guideLine);
+    }
+    if (guideLine) guideLine.classList.remove("is-hidden");
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
         video: {
           facingMode: { ideal: "environment" },
-          width: { ideal: 1920 },
-          height: { ideal: 1080 },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
         },
       });
 
@@ -1026,27 +1021,70 @@ class BookKeeperApp {
         if (Array.isArray(caps.focusMode) && caps.focusMode.includes("continuous")) {
           advanced.push({ focusMode: "continuous" });
         }
-        if (caps.zoom) {
-          const targetZoom = Math.min(caps.zoom.max, Math.max(caps.zoom.min, 1.5));
-          advanced.push({ zoom: targetZoom });
+        if (caps.zoom && caps.zoom.max >= 1.5) {
+          advanced.push({ zoom: Math.min(caps.zoom.max, 1.5) });
         }
         if (advanced.length > 0) {
           await track.applyConstraints({ advanced }).catch(() => {});
         }
       }
 
-      this.state.codeReader = new window.ZXing.BrowserMultiFormatReader(hints, 250);
-      this.state.codeReader.decodeFromVideoElementContinuously(videoEl, (result) => {
-        if (result) {
-          const scannedCode = normalizeIsbn(result.text);
-          if (scannedCode.length >= 10) {
-            this.triggerScanFeedback();
-            this.stopCamera();
-            const lookupInput = document.getElementById("book-lookup-input");
-            if (lookupInput) lookupInput.value = scannedCode;
-            this.handleBookLookup(scannedCode);
-          }
+      const onBarcodeDetected = (rawText) => {
+        const scannedCode = normalizeIsbn(rawText);
+        if (scannedCode.length === 13 || scannedCode.length === 10) {
+          this.triggerScanFeedback();
+          this.stopCamera();
+          const lookupInput = document.getElementById("book-lookup-input");
+          if (lookupInput) lookupInput.value = scannedCode;
+          this.handleBookLookup(scannedCode);
+          return true;
         }
+        return false;
+      };
+
+      // 1. Fast Hardware-Accelerated Native BarcodeDetector
+      if ("BarcodeDetector" in window) {
+        const detector = new window.BarcodeDetector({
+          formats: ["ean_13", "ean_8", "upc_a", "upc_e"],
+        });
+
+        const scanLoop = async () => {
+          if (!this.state.isCameraActive || !this.state.activeStream) return;
+          try {
+            if (videoEl.readyState >= 2) {
+              const barcodes = await detector.detect(videoEl);
+              for (const code of barcodes) {
+                if (onBarcodeDetected(code.rawValue)) return;
+              }
+            }
+          } catch {
+            // Ignore transient frame errors
+          }
+          this.state.scanRafId = requestAnimationFrame(scanLoop);
+        };
+        this.state.scanRafId = requestAnimationFrame(scanLoop);
+        return;
+      }
+
+      // 2. Fallback to ZXing for browsers without native BarcodeDetector
+      if (!window.ZXing?.BrowserMultiFormatReader) {
+        this.showToast("Barcode scanner unavailable. Use Title/ISBN search below.");
+        this.stopCamera();
+        return;
+      }
+
+      const hints = new Map();
+      hints.set(window.ZXing.DecodeHintType.POSSIBLE_FORMATS, [
+        window.ZXing.BarcodeFormat.EAN_13,
+        window.ZXing.BarcodeFormat.EAN_8,
+        window.ZXing.BarcodeFormat.UPC_A,
+        window.ZXing.BarcodeFormat.UPC_E,
+      ]);
+      hints.set(window.ZXing.DecodeHintType.TRY_HARDER, true);
+
+      this.state.codeReader = new window.ZXing.BrowserMultiFormatReader(hints, 150);
+      this.state.codeReader.decodeFromVideoElementContinuously(videoEl, (result) => {
+        if (result) onBarcodeDetected(result.text);
       });
     } catch (err) {
       const msg =
@@ -1059,20 +1097,22 @@ class BookKeeperApp {
   }
 
   stopCamera() {
-    // 1. Stop hardware camera tracks first so the OS releases the lens cleanly
+    if (this.state.scanRafId) {
+      cancelAnimationFrame(this.state.scanRafId);
+      this.state.scanRafId = null;
+    }
+
     if (this.state.activeStream) {
       this.state.activeStream.getTracks().forEach((t) => t.stop());
       this.state.activeStream = null;
     }
 
-    // 2. Clear the video element source before resetting ZXing
     const videoEl = document.getElementById("videoFeed");
     if (videoEl) {
       videoEl.pause();
       videoEl.srcObject = null;
     }
 
-    // 3. Safely tear down ZXing decoder loop
     if (this.state.codeReader) {
       try {
         this.state.codeReader.reset();
@@ -1083,6 +1123,9 @@ class BookKeeperApp {
     }
 
     this.state.isCameraActive = false;
+
+    const guideLine = document.getElementById("scan-guide-line");
+    if (guideLine) guideLine.classList.add("is-hidden");
 
     const cameraPlaceholder = document.getElementById("cameraPlaceholder");
     const btnCamToggle = document.getElementById("btn-toggle-camera");
