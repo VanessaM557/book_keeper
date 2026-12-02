@@ -46,6 +46,16 @@
     <main class="app-main">
       <!-- 1. LIBRARY VIEW -->
       <section id="view-library" class="screen-view is-active" aria-label="Library overview">
+        <div class="library-toolbar">
+          <label for="library-sort-select" class="sr-only">Sort shelves</label>
+          <select id="library-sort-select" class="terracotta-select" aria-label="Sort shelves">
+            <option value="default">Sort: Order Added</option>
+            <option value="name-asc">Sort: Name (A–Z)</option>
+            <option value="name-desc">Sort: Name (Z–A)</option>
+            <option value="count-desc">Sort: Most Books</option>
+          </select>
+        </div>
+
         <div id="library-shelves-container" class="library-shelves"></div>
 
         <div class="library-add-wrap">
