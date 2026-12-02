@@ -126,7 +126,7 @@
 
         <!-- Tier 3: Manual Book Entry -->
         <div class="manual-entry-wrapper">
-          <div class="manual-entry-banner">manualy add a book</div>
+          <div class="manual-entry-banner">manually add a book</div>
           <form id="manual-book-form" class="manual-entry-card" novalidate>
             <input type="text" id="manual-title" class="terracotta-input" placeholder="Title" required />
             <input type="text" id="manual-author" class="terracotta-input" placeholder="Author" />
@@ -226,6 +226,9 @@
               <div class="cover-capture-actions" style="display:flex;gap:8px;margin:8px 0;">
                 <button type="button" id="btn-detail-camera" class="outline-pill-btn">Use Camera</button>
                 <button type="button" id="btn-detail-gallery" class="outline-pill-btn">Choose from Gallery</button>
+              </div>
+              <div id="detail-edit-preview-box" class="manual-preview is-hidden">
+                <img id="detail-edit-preview-img" alt="Edited book cover preview" />
               </div>
               <input type="file" id="detail-cover-camera" accept="image/*" capture="environment" class="sr-only" />
               <input type="file" id="detail-cover-gallery" accept="image/*" class="sr-only" />
