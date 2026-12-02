@@ -3,7 +3,8 @@
  * Clean-slate IndexedDB storage, hardware-accelerated BarcodeDetector + ZXing fallback,
  * BookScouter v4 ISBN lookup, Book Detail screen (description, star rating, local notes, edit text & cover),
  * multi-shelf membership per book with shared ratings & notes across shelves,
- * custom Capybara & shelf prop PNG illustrations, ~2-second launch splash, and PWA Service Worker.
+ * selective shelf-scope updates for edited metadata/covers, custom Capybara & shelf prop PNG illustrations,
+ * ~2-second launch splash, and PWA Service Worker.
  */
 
 // ============================================================================
@@ -497,8 +498,14 @@ class BookKeeperApp {
             <label class="book-notes-label" for="detail-edit-isbn">ISBN</label>
             <input type="text" id="detail-edit-isbn" class="text-input" />
 
-            <label class="book-notes-label" for="detail-edit-shelf">Shelf</label>
-            <select id="detail-edit-shelf" class="select-input"></select>
+            <label class="book-notes-label" for="detail-edit-scope">Apply changes to</label>
+            <select id="detail-edit-scope" class="select-input">
+              <option value="current">Only this shelf</option>
+              <option value="all-matching">All shelves with this book</option>
+              <option value="selected">Select specific shelves...</option>
+            </select>
+
+            <div id="detail-edit-shelf-picker" class="multi-shelf-checklist is-hidden" style="margin-top:8px;"></div>
 
             <div class="cover-capture-actions" style="display:flex;gap:8px;margin:8px 0;">
               <button type="button" id="btn-detail-camera" class="outline-pill-btn">Use Camera</button>
@@ -532,6 +539,37 @@ class BookKeeperApp {
       </div>
     `;
     host.appendChild(section);
+
+    document.getElementById("detail-edit-scope")?.addEventListener("change", () => {
+      this.#renderDetailEditShelfPicker();
+    });
+  }
+
+  #renderDetailEditShelfPicker() {
+    const scopeEl = document.getElementById("detail-edit-scope");
+    const picker = document.getElementById("detail-edit-shelf-picker");
+    const shelf = this.shelves.get(this.state.detailShelfCategory);
+    const book = shelf?.books?.[this.state.detailBookIndex];
+    if (!scopeEl || !picker || !book) return;
+
+    const isCustom = scopeEl.value === "selected";
+    picker.classList.toggle("is-hidden", !isCustom);
+    if (!isCustom) return;
+
+    const matchingCats = new Set(this.findAllBookLocations(book).map((m) => m.category));
+    matchingCats.add(this.state.detailShelfCategory);
+
+    picker.innerHTML = [...this.shelves.keys()]
+      .map(
+        (cat) => `
+        <label class="multi-shelf-option">
+          <input type="checkbox" value="${this.#escapeAttr(cat)}" ${matchingCats.has(cat) ? "checked" : ""} />
+          <span class="multi-shelf-name">${this.#escapeHtml(cat)}</span>
+          ${matchingCats.has(cat) ? `<span class="multi-shelf-tag">Has book</span>` : ""}
+        </label>
+      `
+      )
+      .join("");
   }
 
   #mountStaticIllustrations() {
@@ -1280,6 +1318,8 @@ class BookKeeperApp {
     const form = document.getElementById("detail-edit-form");
     const toggleBtn = document.getElementById("btn-toggle-detail-edit");
     const previewBox = document.getElementById("detail-edit-preview-box");
+    const picker = document.getElementById("detail-edit-shelf-picker");
+    const scopeEl = document.getElementById("detail-edit-scope");
     const shelf = this.shelves.get(this.state.detailShelfCategory);
     const book = shelf?.books?.[this.state.detailBookIndex];
     if (!form || !toggleBtn) return;
@@ -1289,6 +1329,9 @@ class BookKeeperApp {
     if (previewBox && !show) {
       previewBox.classList.add("is-hidden");
     }
+    if (picker && !show) {
+      picker.classList.add("is-hidden");
+    }
 
     if (show && book) {
       document.getElementById("detail-edit-title").value = book.title || "";
@@ -1296,14 +1339,11 @@ class BookKeeperApp {
       document.getElementById("detail-edit-isbn").value = book.isbn13 || book.isbn10 || "";
       this.state.detailEditCoverDataUrl = book.image || "";
 
-      const shelfSelect = document.getElementById("detail-edit-shelf");
-      const categories = [...this.shelves.keys()];
-      shelfSelect.innerHTML = categories
-        .map(
-          (cat) =>
-            `<option value="${this.#escapeAttr(cat)}" ${cat === this.state.detailShelfCategory ? "selected" : ""}>${this.#escapeHtml(cat)}</option>`
-        )
-        .join("");
+      const matchingCount = this.findAllBookLocations(book).length;
+      if (scopeEl) {
+        scopeEl.value = matchingCount > 1 ? "all-matching" : "current";
+      }
+      this.#renderDetailEditShelfPicker();
     }
   }
 
@@ -1322,37 +1362,70 @@ class BookKeeperApp {
 
     const newAuthor = document.getElementById("detail-edit-author").value.trim() || "Unknown Author";
     const cleanIsbn = normalizeIsbn(document.getElementById("detail-edit-isbn").value);
-    const targetCat = document.getElementById("detail-edit-shelf")?.value || currentCat;
+    const cleanImage = cleanBookScouterImageUrl(this.state.detailEditCoverDataUrl);
+    const scope = document.getElementById("detail-edit-scope")?.value || "current";
 
-    book.title = newTitle;
-    book.author = newAuthor;
-    book.isbn10 = cleanIsbn.length === 10 ? cleanIsbn : cleanIsbn ? book.isbn10 : "";
-    book.isbn13 = cleanIsbn.length === 13 ? cleanIsbn : cleanIsbn;
-    book.image = cleanBookScouterImageUrl(this.state.detailEditCoverDataUrl);
+    const originalSnapshot = { ...book };
+    const updatedFields = {
+      title: newTitle,
+      author: newAuthor,
+      isbn10: cleanIsbn.length === 10 ? cleanIsbn : cleanIsbn ? book.isbn10 : "",
+      isbn13: cleanIsbn.length === 13 ? cleanIsbn : cleanIsbn,
+      image: cleanImage,
+    };
 
-    if (targetCat !== currentCat && this.shelves.has(targetCat)) {
-      const targetShelf = this.shelves.get(targetCat);
-      const alreadyInTarget = this.findBookInShelf(targetCat, book);
-      currentShelf.books.splice(idx, 1);
-      if (!alreadyInTarget) {
-        targetShelf.books.push(book);
-        await Promise.all([this.repo.saveShelf(currentShelf), this.repo.saveShelf(targetShelf)]);
-        this.state.detailShelfCategory = targetCat;
-        this.state.detailBookIndex = targetShelf.books.length - 1;
-      } else {
-        await this.repo.saveShelf(currentShelf);
-        this.state.detailShelfCategory = targetCat;
-        this.state.detailBookIndex = alreadyInTarget.index;
+    let targetCategories;
+    if (scope === "all-matching") {
+      targetCategories = new Set(this.findAllBookLocations(originalSnapshot).map((m) => m.category));
+      targetCategories.add(currentCat);
+    } else if (scope === "selected") {
+      const checked = [
+        ...(document.getElementById("detail-edit-shelf-picker")?.querySelectorAll('input[type="checkbox"]:checked') || []),
+      ].map((cb) => cb.value);
+      if (checked.length === 0) {
+        this.showToast("Select at least one shelf.");
+        return;
       }
+      targetCategories = new Set(checked);
     } else {
-      await this.repo.saveShelf(currentShelf);
+      targetCategories = new Set([currentCat]);
     }
 
-    await this.#rememberShelf(this.state.detailShelfCategory);
+    const modifiedShelves = new Set();
+
+    for (const [category, shelf] of this.shelves.entries()) {
+      const matchIdx = shelf.books.findIndex((item) => this.#bookMatchesItem(originalSnapshot, item));
+      const shouldHave = targetCategories.has(category);
+
+      if (matchIdx !== -1 && shouldHave) {
+        Object.assign(shelf.books[matchIdx], updatedFields);
+        shelf.updatedAt = Date.now();
+        modifiedShelves.add(shelf);
+      } else if (matchIdx === -1 && shouldHave) {
+        shelf.books.push({
+          ...this.#cloneBookRecord(originalSnapshot),
+          ...updatedFields,
+        });
+        shelf.updatedAt = Date.now();
+        modifiedShelves.add(shelf);
+      }
+    }
+
+    await Promise.all([...modifiedShelves].map((s) => this.repo.saveShelf(s)));
+
+    if (this.state.activeBook && this.#bookMatchesItem(originalSnapshot, this.state.activeBook)) {
+      Object.assign(this.state.activeBook, updatedFields);
+    }
+
+    await this.#rememberShelf(currentCat);
     this.toggleDetailEditForm(false);
     this.renderBookDetailScreen();
     this.renderDrawers();
-    this.showToast("Book updated!");
+    this.showToast(
+      targetCategories.size > 1
+        ? `Updated across ${targetCategories.size} shelves!`
+        : `Updated in "${currentCat}"!`
+    );
   }
 
   renderBookDetailScreen() {
