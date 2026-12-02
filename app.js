@@ -62,13 +62,14 @@ class ShelfRepository {
     const db = await this.dbPromise;
     return new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_SHELVES, "readwrite");
-      tx.objectStore(STORE_SHELVES).put({
+      const req = tx.objectStore(STORE_SHELVES).put({
         category: record.category,
         books: record.books || [],
-        updatedAt: Date.now(),
+        updatedAt: record.updatedAt ?? Date.now(),
       });
-      tx.oncomplete = () => resolve();
       req.onerror = () => reject(req.error);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
     });
   }
 
@@ -76,9 +77,10 @@ class ShelfRepository {
     const db = await this.dbPromise;
     return new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_SHELVES, "readwrite");
-      tx.objectStore(STORE_SHELVES).delete(category);
-      tx.oncomplete = () => resolve();
+      const req = tx.objectStore(STORE_SHELVES).delete(category);
       req.onerror = () => reject(req.error);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
     });
   }
 
@@ -106,7 +108,8 @@ class ShelfRepository {
     const db = await this.dbPromise;
     return new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_SHELVES, "readwrite");
-      tx.objectStore(STORE_SHELVES).clear();
+      const req = tx.objectStore(STORE_SHELVES).clear();
+      req.onerror = () => reject(req.error);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
@@ -315,6 +318,7 @@ class BookKeeperApp {
     this.state = {
       screen: "library",
       activeShelf: "",
+      librarySort: "default",
       shelfSearch: "",
       shelfSort: "default",
       shelfEditMode: false,
@@ -515,7 +519,11 @@ class BookKeeperApp {
     document.getElementById("btn-close-right-drawer").addEventListener("click", () => this.closeDrawers());
     document.getElementById("drawer-backdrop").addEventListener("click", () => this.closeDrawers());
 
-    // Create Shelf Triggers
+    // Library Sort & Create Shelf Triggers
+    document.getElementById("library-sort-select")?.addEventListener("change", (e) => {
+      this.state.librarySort = e.target.value;
+      this.renderLibrary();
+    });
     document.getElementById("btn-library-new-shelf").addEventListener("click", () => this.promptCreateShelf());
     document.getElementById("btn-drawer-new-shelf").addEventListener("click", () => {
       this.closeDrawers();
@@ -889,11 +897,30 @@ class BookKeeperApp {
     });
   }
 
+  #getSortedShelfEntries() {
+    const entries = [...this.shelves.entries()];
+    if (this.state.librarySort === "name-asc") {
+      entries.sort(([a], [b]) => a.localeCompare(b));
+    } else if (this.state.librarySort === "name-desc") {
+      entries.sort(([a], [b]) => b.localeCompare(a));
+    } else if (this.state.librarySort === "count-desc") {
+      entries.sort(([, shelfA], [, shelfB]) => (shelfB.books?.length || 0) - (shelfA.books?.length || 0));
+    }
+    return entries;
+  }
+
   renderLibrary() {
     const container = document.getElementById("library-shelves-container");
-    const categories = [...this.shelves.keys()];
+    if (!container) return;
 
-    if (categories.length === 0) {
+    const sortSelect = document.getElementById("library-sort-select");
+    if (sortSelect && sortSelect.value !== this.state.librarySort) {
+      sortSelect.value = this.state.librarySort;
+    }
+
+    const sortedEntries = this.#getSortedShelfEntries();
+
+    if (sortedEntries.length === 0) {
       container.innerHTML = `
         <div class="empty-library-card">
           ${Artwork.sleepyCapybara()}
@@ -904,8 +931,8 @@ class BookKeeperApp {
       return;
     }
 
-    container.innerHTML = categories
-      .map((category, idx) => {
+    container.innerHTML = sortedEntries
+      .map(([category], idx) => {
         let propsHtml = "";
         if (idx % 3 === 0) {
           propsHtml = `${Artwork.bookStack()}${Artwork.sleepyCapybara()}`;
@@ -936,13 +963,129 @@ class BookKeeperApp {
       })
       .join("");
 
+    const LONG_PRESS_MS = 520;
+
     container.querySelectorAll("[data-open-shelf]").forEach((card) => {
+      const category = card.dataset.openShelf;
+      let pressTimer = null;
+      let longPressTriggered = false;
+      let startX = 0;
+      let startY = 0;
+
+      const clearPressTimer = () => {
+        if (pressTimer) {
+          clearTimeout(pressTimer);
+          pressTimer = null;
+        }
+      };
+
+      card.addEventListener("pointerdown", (e) => {
+        if (e.button !== undefined && e.button !== 0) return;
+        longPressTriggered = false;
+        startX = e.clientX;
+        startY = e.clientY;
+        clearPressTimer();
+        pressTimer = setTimeout(() => {
+          longPressTriggered = true;
+          if (this.prefs.vibrateEnabled && navigator.vibrate) {
+            navigator.vibrate(40);
+          }
+          this.openShelfActionsModal(category);
+        }, LONG_PRESS_MS);
+      });
+
+      card.addEventListener("pointermove", (e) => {
+        if (!pressTimer) return;
+        if (Math.abs(e.clientX - startX) > 12 || Math.abs(e.clientY - startY) > 12) {
+          clearPressTimer();
+        }
+      });
+
+      card.addEventListener("pointerup", clearPressTimer);
+      card.addEventListener("pointercancel", clearPressTimer);
+      card.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        clearPressTimer();
+        longPressTriggered = true;
+        this.openShelfActionsModal(category);
+      });
+
       card.addEventListener("click", async () => {
-        await this.#rememberShelf(card.dataset.openShelf);
+        if (longPressTriggered) {
+          longPressTriggered = false;
+          return;
+        }
+        await this.#rememberShelf(category);
         this.state.shelfEditMode = false;
         this.navigate("shelf");
       });
     });
+  }
+
+  openShelfActionsModal(category) {
+    const modal = document.getElementById("app-modal");
+    const titleEl = document.getElementById("modal-title");
+    const msgEl = document.getElementById("modal-message");
+    const inputEl = document.getElementById("modal-input");
+    const confirmBtn = document.getElementById("btn-modal-confirm");
+    const cancelBtn = document.getElementById("btn-modal-cancel");
+    const card = modal.querySelector(".modal-card");
+
+    titleEl.textContent = `Shelf: "${category}"`;
+    msgEl.textContent = "What would you like to do with this shelf?";
+    msgEl.classList.remove("is-hidden");
+    inputEl.classList.add("is-hidden");
+
+    confirmBtn.classList.add("is-hidden");
+    cancelBtn.classList.add("is-hidden");
+
+    const actionsBox = document.createElement("div");
+    actionsBox.className = "modal-actions-stacked";
+    actionsBox.innerHTML = `
+      <button type="button" id="btn-shelf-action-rename" class="peach-compact-btn full-width">Edit Name</button>
+      <button type="button" id="btn-shelf-action-delete" class="danger-outline-btn full-width">Delete Shelf</button>
+      <button type="button" id="btn-shelf-action-back" class="outline-pill-btn full-width">Go Back</button>
+    `;
+    card.appendChild(actionsBox);
+    modal.classList.remove("is-hidden");
+
+    const closeActionModal = () => {
+      actionsBox.remove();
+      confirmBtn.classList.remove("is-hidden");
+      cancelBtn.classList.remove("is-hidden");
+      modal.classList.add("is-hidden");
+    };
+
+    actionsBox.querySelector("#btn-shelf-action-rename").addEventListener("click", () => {
+      closeActionModal();
+      this.promptRenameShelf(category);
+    });
+
+    actionsBox.querySelector("#btn-shelf-action-delete").addEventListener("click", () => {
+      closeActionModal();
+      this.openConfirmModal(
+        "Delete Shelf",
+        `Delete "${category}" and all books inside it?`,
+        () => this.deleteShelfByName(category)
+      );
+    });
+
+    actionsBox.querySelector("#btn-shelf-action-back").addEventListener("click", () => {
+      closeActionModal();
+    });
+  }
+
+  async deleteShelfByName(cat) {
+    await this.repo.deleteShelf(cat);
+    this.shelves.delete(cat);
+    if (this.prefs.lastUsedShelf === cat) this.prefs.lastUsedShelf = "";
+    if (this.prefs.defaultShelf === cat) this.prefs.defaultShelf = "";
+    if (this.state.activeShelf === cat) {
+      this.state.activeShelf = this.#getPreferredShelf();
+    }
+    await this.#savePrefs();
+    this.renderAll();
+    this.showToast(`Deleted "${cat}"`);
   }
 
   renderShelfDetail() {
@@ -1314,18 +1457,9 @@ class BookKeeperApp {
     manageList.querySelectorAll("[data-delete-shelf]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const cat = btn.dataset.deleteShelf;
-        this.openConfirmModal("Delete Shelf", `Delete "${cat}" and all books inside it?`, async () => {
-          await this.repo.deleteShelf(cat);
-          this.shelves.delete(cat);
-          if (this.prefs.lastUsedShelf === cat) this.prefs.lastUsedShelf = "";
-          if (this.prefs.defaultShelf === cat) this.prefs.defaultShelf = "";
-          if (this.state.activeShelf === cat) {
-            this.state.activeShelf = this.#getPreferredShelf();
-          }
-          await this.#savePrefs();
-          this.renderAll();
-          this.showToast(`Deleted "${cat}"`);
-        });
+        this.openConfirmModal("Delete Shelf", `Delete "${cat}" and all books inside it?`, () =>
+          this.deleteShelfByName(cat)
+        );
       });
     });
   }
@@ -1667,10 +1801,11 @@ class BookKeeperApp {
         return;
       }
       const record = { category: trimmed, books: [], updatedAt: Date.now() };
-      await this.repo.saveShelf(record);
       this.shelves.set(trimmed, record);
-      await this.#rememberShelf(trimmed);
       this.renderAll();
+      await this.repo.saveShelf(record);
+      await this.#rememberShelf(trimmed);
+      this.renderDrawers();
       this.showToast(`Created "${trimmed}" shelf!`);
       if (onCreated) await onCreated(trimmed);
     });
@@ -1685,21 +1820,20 @@ class BookKeeperApp {
         return;
       }
       const existing = this.shelves.get(oldCategory);
-      await this.repo.deleteShelf(oldCategory);
-      this.shelves.delete(oldCategory);
-
       const updated = { category: trimmed, books: existing.books, updatedAt: Date.now() };
-      await this.repo.saveShelf(updated);
+      this.shelves.delete(oldCategory);
       this.shelves.set(trimmed, updated);
-
-      if (this.prefs.lastUsedShelf === oldCategory) {
-        this.prefs.lastUsedShelf = trimmed;
-        await this.#savePrefs();
-      }
       if (this.state.activeShelf === oldCategory) {
         this.state.activeShelf = trimmed;
       }
       this.renderAll();
+
+      await this.repo.deleteShelf(oldCategory);
+      await this.repo.saveShelf(updated);
+      if (this.prefs.lastUsedShelf === oldCategory) {
+        this.prefs.lastUsedShelf = trimmed;
+        await this.#savePrefs();
+      }
       this.showToast(`Renamed to "${trimmed}"`);
     });
   }
@@ -1775,6 +1909,8 @@ class BookKeeperApp {
     const modal = document.getElementById("app-modal");
     const msgEl = document.getElementById("modal-message");
     const inputEl = document.getElementById("modal-input");
+    const confirmBtn = document.getElementById("btn-modal-confirm");
+    const cancelBtn = document.getElementById("btn-modal-cancel");
 
     document.getElementById("modal-title").textContent = title;
     msgEl.textContent = message;
@@ -1788,6 +1924,7 @@ class BookKeeperApp {
       modal.classList.add("is-hidden");
       confirmBtn.removeEventListener("click", handleConfirm);
       cancelBtn.removeEventListener("click", cleanup);
+      inputEl.removeEventListener("keydown", handleKeydown);
     };
 
     const handleConfirm = async () => {
@@ -1796,16 +1933,26 @@ class BookKeeperApp {
       await onConfirm(val);
     };
 
-    const confirmBtn = document.getElementById("btn-modal-confirm");
-    const cancelBtn = document.getElementById("btn-modal-cancel");
+    const handleKeydown = (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        handleConfirm();
+      } else if (e.key === "Escape") {
+        cleanup();
+      }
+    };
+
     confirmBtn.addEventListener("click", handleConfirm);
     cancelBtn.addEventListener("click", cleanup);
+    inputEl.addEventListener("keydown", handleKeydown);
   }
 
   openConfirmModal(title, message, onConfirm) {
     const modal = document.getElementById("app-modal");
     const msgEl = document.getElementById("modal-message");
     const inputEl = document.getElementById("modal-input");
+    const confirmBtn = document.getElementById("btn-modal-confirm");
+    const cancelBtn = document.getElementById("btn-modal-cancel");
 
     document.getElementById("modal-title").textContent = title;
     msgEl.textContent = message;
@@ -1824,8 +1971,6 @@ class BookKeeperApp {
       await onConfirm();
     };
 
-    const confirmBtn = document.getElementById("btn-modal-confirm");
-    const cancelBtn = document.getElementById("btn-modal-cancel");
     confirmBtn.addEventListener("click", handleConfirm);
     cancelBtn.addEventListener("click", cleanup);
   }
