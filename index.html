@@ -17,7 +17,7 @@
   <meta name="mobile-web-app-capable" content="yes" />
 </head>
 <body>
-  <!-- 5-Second Launch Screen -->
+  <!-- ~2-Second Launch Screen -->
   <div id="launch-splash" class="launch-splash" aria-label="Book Keeper Loading Screen">
     <img src="./launchLogo.png" alt="Book Keeper Capybara Bookshelf" class="launch-splash-img" />
   </div>
@@ -117,7 +117,7 @@
           <form id="quick-search-form" class="isbn-lookup-row" novalidate>
             <div class="search-input-wrap">
               <input type="text" id="book-lookup-input" class="terracotta-input" placeholder="Search book title or ISBN..." />
-              <button type="button" id="btn-clear-lookup" class="input-clear-btn is-hidden" aria-label="Clear lookup">&times;</button>
+              <button type="button" id="btn-clear-lookup" class="input-clear-btn" aria-label="Clear lookup">&times;</button>
             </div>
             <button type="submit" id="btn-run-lookup" class="peach-compact-btn">Search</button>
           </form>
@@ -133,16 +133,9 @@
             <input type="text" id="manual-isbn" class="terracotta-input" placeholder="ISBN" />
 
             <div class="manual-photo-row">
-              <label for="manual-cover-file" class="cover-upload-btn" title="Upload or take cover photo">
-                <svg viewBox="0 0 64 64" width="54" height="54" fill="none" stroke="#A9655A" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
-                  <rect x="8" y="16" width="40" height="38" rx="6" />
-                  <circle cx="20" cy="28" r="3.5" />
-                  <path d="M10 47 L22 35 L31 44 L37 38 L46 47" />
-                  <circle cx="46" cy="18" r="12" fill="#FFFFFF" stroke="#A9655A" stroke-width="3.2" />
-                  <line x1="46" y1="12" x2="46" y2="24" />
-                  <line x1="40" y1="18" x2="52" y2="18" />
-                </svg>
-              </label>
+              <button type="button" id="btn-manual-camera" class="outline-pill-btn">Use Camera</button>
+              <button type="button" id="btn-manual-gallery" class="outline-pill-btn">Choose Photo</button>
+              <input type="file" id="manual-cover-camera" accept="image/*" capture="environment" class="sr-only" />
               <input type="file" id="manual-cover-file" accept="image/*" class="sr-only" />
 
               <div id="manual-cover-preview-box" class="manual-preview is-hidden">
@@ -202,7 +195,7 @@
         </button>
       </section>
 
-      <!-- 5. SHELF BOOK DETAIL VIEW (DESCRIPTION, RATING & NOTES) -->
+      <!-- 5. SHELF BOOK DETAIL VIEW (DESCRIPTION, RATING, NOTES & EDIT) -->
       <section id="view-book-detail" class="screen-view" aria-label="Book details and notes">
         <div class="book-detail-container">
           <div id="detail-cover-slot" class="result-cover-slot"></div>
@@ -213,6 +206,35 @@
             <p id="detail-book-isbn" class="result-detail">ISBN: —</p>
             <p id="detail-shelf-status" class="result-detail">Currently in "" shelf</p>
             <p id="detail-book-description" class="book-detail-description is-hidden"></p>
+          </div>
+
+          <div class="book-edit-section">
+            <button type="button" id="btn-toggle-detail-edit" class="outline-pill-btn">Edit Book Info &amp; Cover</button>
+            <form id="detail-edit-form" class="book-edit-form is-hidden">
+              <label class="book-notes-label" for="detail-edit-title">Title</label>
+              <input type="text" id="detail-edit-title" class="terracotta-input" required />
+
+              <label class="book-notes-label" for="detail-edit-author">Author</label>
+              <input type="text" id="detail-edit-author" class="terracotta-input" />
+
+              <label class="book-notes-label" for="detail-edit-isbn">ISBN</label>
+              <input type="text" id="detail-edit-isbn" class="terracotta-input" />
+
+              <label class="book-notes-label" for="detail-edit-shelf">Shelf</label>
+              <select id="detail-edit-shelf" class="terracotta-select full-width"></select>
+
+              <div class="cover-capture-actions" style="display:flex;gap:8px;margin:8px 0;">
+                <button type="button" id="btn-detail-camera" class="outline-pill-btn">Use Camera</button>
+                <button type="button" id="btn-detail-gallery" class="outline-pill-btn">Choose from Gallery</button>
+              </div>
+              <input type="file" id="detail-cover-camera" accept="image/*" capture="environment" class="sr-only" />
+              <input type="file" id="detail-cover-gallery" accept="image/*" class="sr-only" />
+
+              <div style="display:flex;gap:8px;margin-top:8px;">
+                <button type="submit" id="btn-save-book-edit" class="peach-large-btn">Save Book</button>
+                <button type="button" id="btn-cancel-book-edit" class="outline-pill-btn">Cancel</button>
+              </div>
+            </form>
           </div>
 
           <div id="detail-star-rating" class="star-rating-row" role="radiogroup" aria-label="Personal Rating"></div>
