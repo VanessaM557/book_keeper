@@ -9,7 +9,6 @@
   --wood-front: #c77b38;
   --wood-bracket: #7d451c;
   --ink: #2b211d;
-  --muted-bubble: #d6dce2;
   --font-rounded: "Quicksand", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-condensed: "Oswald", sans-serif;
 }
@@ -734,32 +733,11 @@ body {
 .cool-find-stage {
   width: 100%;
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
+  align-items: flex-end;
+  justify-content: center;
   padding: 0 14px;
   margin-bottom: -34px;
   z-index: 3;
-}
-
-.speech-bubble {
-  position: relative;
-  background: var(--muted-bubble);
-  color: var(--ink);
-  padding: 24px 26px;
-  border-radius: 50% 48% 52% 46%;
-  font-size: 1.05rem;
-  font-weight: 600;
-  margin-top: -12px;
-}
-
-.speech-bubble::after {
-  content: "";
-  position: absolute;
-  left: -10px;
-  bottom: 12px;
-  border-width: 10px 14px 4px 0;
-  border-style: solid;
-  border-color: transparent var(--muted-bubble) transparent transparent;
 }
 
 .peach-large-btn {
@@ -1143,8 +1121,9 @@ body {
   color: #8f7b71;
 }
 
-/* Custom Capybara PNG Artwork */
-.capy-art {
+/* Custom Capybara & Shelf Prop PNG Artwork */
+.capy-art,
+.shelf-prop-img {
   display: block;
   object-fit: contain;
   pointer-events: none;
@@ -1153,6 +1132,16 @@ body {
 
 .capy-sleeping {
   width: 120px;
+  height: auto;
+}
+
+.shelf-prop-plant {
+  width: 82px;
+  height: auto;
+}
+
+.shelf-prop-pencil-case {
+  width: 112px;
   height: auto;
 }
 
@@ -1171,7 +1160,7 @@ body {
 }
 
 .capy-cool {
-  width: 132px;
+  width: 185px;
   height: auto;
 }
 

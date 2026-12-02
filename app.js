@@ -2,15 +2,16 @@
  * Book Keeper (Spinda's Bookshelf App)
  * Clean-slate IndexedDB storage, hardware-accelerated BarcodeDetector + ZXing fallback,
  * unified Title + ISBN Search, Book Detail screen (description, star rating, local notes),
- * custom Capybara PNG illustrations, and PWA Service Worker registration.
+ * custom Capybara & shelf prop PNG illustrations, and PWA Service Worker registration.
  */
 
 // ============================================================================
 // 1. CONSTANTS & STORAGE CONFIG (NO DEFAULT BOOKS OR SHELVES)
 // ============================================================================
 const DB_NAME = "BookKeeperDB_Clean";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_SHELVES = "shelves";
+const STORE_PREFS = "prefs";
 const PREFS_KEY = "book_keeper_prefs_v2";
 
 const DEFAULT_PREFS = {
@@ -20,7 +21,7 @@ const DEFAULT_PREFS = {
 };
 
 // ============================================================================
-// 2. INDEXEDDB STORAGE REPOSITORY
+// 2. INDEXEDDB STORAGE REPOSITORY (SHELVES + PREFERENCES BACKUP)
 // ============================================================================
 class ShelfRepository {
   constructor() {
@@ -34,6 +35,9 @@ class ShelfRepository {
         const db = event.target.result;
         if (!db.objectStoreNames.contains(STORE_SHELVES)) {
           db.createObjectStore(STORE_SHELVES, { keyPath: "category" });
+        }
+        if (!db.objectStoreNames.contains(STORE_PREFS)) {
+          db.createObjectStore(STORE_PREFS, { keyPath: "id" });
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -75,6 +79,26 @@ class ShelfRepository {
     });
   }
 
+  async getPrefs() {
+    const db = await this.dbPromise;
+    return new Promise((resolve) => {
+      const tx = db.transaction(STORE_PREFS, "readonly");
+      const req = tx.objectStore(STORE_PREFS).get("user_prefs");
+      req.onsuccess = () => resolve(req.result?.value || null);
+      req.onerror = () => resolve(null);
+    });
+  }
+
+  async savePrefs(prefs) {
+    const db = await this.dbPromise;
+    return new Promise((resolve) => {
+      const tx = db.transaction(STORE_PREFS, "readwrite");
+      tx.objectStore(STORE_PREFS).put({ id: "user_prefs", value: { ...prefs } });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  }
+
   async clearAll() {
     const db = await this.dbPromise;
     return new Promise((resolve, reject) => {
@@ -87,7 +111,7 @@ class ShelfRepository {
 }
 
 // ============================================================================
-// 3. ILLUSTRATION FACTORY (CUSTOM CAPYBARA PNGs + COZY SVG PROPS)
+// 3. ILLUSTRATION FACTORY (CUSTOM PNGs + COZY SVG PROPS)
 // ============================================================================
 const Artwork = {
   star(className) {
@@ -135,28 +159,11 @@ const Artwork = {
   },
 
   pottedFlower() {
-    return `<svg viewBox="0 0 90 110" width="84" height="102">
-      <path d="M45 64 L45 34" stroke="#4D7C47" stroke-width="4" stroke-linecap="round"/>
-      <path d="M45 54 Q26 44 20 54 Q30 62 45 56" fill="#6E9E58" stroke="#2B211D" stroke-width="1.8"/>
-      <path d="M45 52 Q64 42 70 52 Q60 60 45 54" fill="#6E9E58" stroke="#2B211D" stroke-width="1.8"/>
-      <circle cx="45" cy="24" r="14" fill="#F5A623" stroke="#2B211D" stroke-width="1.8"/>
-      <circle cx="45" cy="24" r="5" fill="#7A4424"/>
-      <polygon points="26,64 64,64 58,104 32,104" fill="#D47448" stroke="#2B211D" stroke-width="2"/>
-      <rect x="23" y="60" width="44" height="8" rx="3" fill="#E38457" stroke="#2B211D" stroke-width="2"/>
-    </svg>`;
+    return `<img src="./plant.png" alt="Potted Plant" class="shelf-prop-img shelf-prop-plant" />`;
   },
 
   bearPouch() {
-    return `<svg viewBox="0 0 120 84" width="110" height="76">
-      <polygon points="78,24 108,10 112,20 84,32" fill="#F2B5C8" stroke="#2B211D" stroke-width="1.8"/>
-      <rect x="14" y="26" width="90" height="48" rx="18" fill="#FAF2E4" stroke="#2B211D" stroke-width="2"/>
-      <circle cx="58" cy="52" r="14" fill="#DFB68C" stroke="#2B211D" stroke-width="1.6"/>
-      <circle cx="47" cy="41" r="4.5" fill="#DFB68C" stroke="#2B211D" stroke-width="1.6"/>
-      <circle cx="69" cy="41" r="4.5" fill="#DFB68C" stroke="#2B211D" stroke-width="1.6"/>
-      <circle cx="54" cy="51" r="1.6" fill="#2B211D"/>
-      <circle cx="62" cy="51" r="1.6" fill="#2B211D"/>
-      <ellipse cx="58" cy="55" rx="3.5" ry="2.5" fill="#FFF8EE"/>
-    </svg>`;
+    return `<img src="./pencilCase.png" alt="Bear Pencil Case" class="shelf-prop-img shelf-prop-pencil-case" />`;
   },
 
   peekingCapybara() {
@@ -168,7 +175,7 @@ const Artwork = {
   },
 
   coolCapybara() {
-    return `<img src="./coolCapy.png" alt="Cool Capybara" class="capy-art capy-cool" />`;
+    return `<img src="./coolCapy.png" alt="Cool Capybara saying cool find!" class="capy-art capy-cool" />`;
   },
 
   blueBookFallback() {
@@ -353,7 +360,7 @@ class BookKeeperApp {
   constructor() {
     this.repo = new ShelfRepository();
     this.shelves = new Map();
-    this.prefs = this.#loadPrefs();
+    this.prefs = { ...DEFAULT_PREFS };
     this.state = {
       screen: "library",
       activeShelf: "",
@@ -372,20 +379,37 @@ class BookKeeperApp {
     };
   }
 
-  #loadPrefs() {
+  async #loadPrefs() {
+    let storedLocal = null;
     try {
-      return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem(PREFS_KEY) || "{}") };
+      const raw = localStorage.getItem(PREFS_KEY);
+      if (raw) storedLocal = JSON.parse(raw);
     } catch {
-      return { ...DEFAULT_PREFS };
+      // Ignore restricted localStorage
     }
+    const storedDb = await this.repo.getPrefs();
+    return {
+      ...DEFAULT_PREFS,
+      ...(storedDb || {}),
+      ...(storedLocal || {}),
+    };
   }
 
-  #savePrefs() {
-    localStorage.setItem(PREFS_KEY, JSON.stringify(this.prefs));
+  async #savePrefs() {
+    try {
+      localStorage.setItem(PREFS_KEY, JSON.stringify(this.prefs));
+    } catch {
+      // Ignore restricted localStorage
+    }
+    await this.repo.savePrefs(this.prefs);
   }
 
   async init() {
-    const records = await this.repo.getAllShelves();
+    const [records, loadedPrefs] = await Promise.all([
+      this.repo.getAllShelves(),
+      this.#loadPrefs(),
+    ]);
+    this.prefs = loadedPrefs;
     this.#syncShelfMap(records);
     this.#ensureBookDetailView();
     this.#mountStaticIllustrations();
@@ -413,13 +437,13 @@ class BookKeeperApp {
     section.className = "screen-view";
     section.innerHTML = `
       <div class="book-detail-container">
-        <div id="detail-cover-slot" class="result-cover-box"></div>
+        <div id="detail-cover-slot" class="result-cover-slot"></div>
         <div class="book-detail-meta">
-          <h2 id="detail-book-title">Book Title</h2>
-          <p id="detail-book-author">Author: author</p>
-          <p id="detail-book-isbn">ISBN: </p>
-          <p id="detail-shelf-status">Currently in "" shelf</p>
-          <p id="detail-book-description" class="book-detail-description"></p>
+          <h3 id="detail-book-title" class="result-title">Book Title</h3>
+          <p id="detail-book-author" class="result-detail">Author: Unknown</p>
+          <p id="detail-book-isbn" class="result-detail">ISBN: —</p>
+          <p id="detail-shelf-status" class="result-detail">Currently in "" shelf</p>
+          <p id="detail-book-description" class="book-detail-description is-hidden"></p>
         </div>
         <div id="detail-star-rating" class="star-rating-row" role="radiogroup" aria-label="Personal Rating"></div>
         <div class="book-notes-section">
@@ -432,9 +456,7 @@ class BookKeeperApp {
           ></textarea>
           <div id="detail-save-indicator" class="detail-save-indicator">Saved locally</div>
         </div>
-        <div class="book-detail-actions">
-          <button type="button" id="btn-detail-back-shelf" class="primary-pill-btn">return to shelf</button>
-        </div>
+        <button type="button" id="btn-detail-back-shelf" class="peach-large-btn">return to shelf</button>
       </div>
     `;
     host.appendChild(section);
@@ -667,19 +689,19 @@ class BookKeeperApp {
       e.target.value = "";
     });
 
-    document.getElementById("pref-default-shelf").addEventListener("change", (e) => {
+    document.getElementById("pref-default-shelf").addEventListener("change", async (e) => {
       this.prefs.defaultShelf = e.target.value;
-      this.#savePrefs();
+      await this.#savePrefs();
     });
 
-    document.getElementById("pref-sound-toggle").addEventListener("change", (e) => {
+    document.getElementById("pref-sound-toggle").addEventListener("change", async (e) => {
       this.prefs.soundEnabled = e.target.checked;
-      this.#savePrefs();
+      await this.#savePrefs();
     });
 
-    document.getElementById("pref-vibrate-toggle").addEventListener("change", (e) => {
+    document.getElementById("pref-vibrate-toggle").addEventListener("change", async (e) => {
       this.prefs.vibrateEnabled = e.target.checked;
-      this.#savePrefs();
+      await this.#savePrefs();
     });
 
     document.getElementById("btn-clear-all-data").addEventListener("click", () => {
@@ -939,7 +961,6 @@ class BookKeeperApp {
 
     this.navigate("book-detail");
 
-    // Lazily fetch & cache description locally if missing
     if (!book.description && (book.isbn13 || book.isbn10)) {
       const fetched = await fetchBookDescription(book.isbn13 || book.isbn10);
       if (fetched) {
@@ -951,7 +972,10 @@ class BookKeeperApp {
           this.state.detailBookIndex === index
         ) {
           const descEl = document.getElementById("detail-book-description");
-          if (descEl) descEl.textContent = fetched;
+          if (descEl) {
+            descEl.textContent = fetched;
+            descEl.classList.remove("is-hidden");
+          }
         }
       }
     }
@@ -1109,8 +1133,8 @@ class BookKeeperApp {
       defaultSelect.value = this.prefs.defaultShelf;
     }
 
-    document.getElementById("pref-sound-toggle").checked = this.prefs.soundEnabled;
-    document.getElementById("pref-vibrate-toggle").checked = this.prefs.vibrateEnabled;
+    document.getElementById("pref-sound-toggle").checked = Boolean(this.prefs.soundEnabled);
+    document.getElementById("pref-vibrate-toggle").checked = Boolean(this.prefs.vibrateEnabled);
 
     const manageList = document.getElementById("manage-shelves-list");
     manageList.innerHTML =
