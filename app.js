@@ -1,8 +1,8 @@
 /**
  * Book Keeper (Spinda's Bookshelf App)
  * Clean-slate IndexedDB storage, hardware-accelerated BarcodeDetector + ZXing fallback,
- * unified Title + ISBN Search, Book Detail screen (description, star rating, local notes),
- * custom Capybara & shelf prop PNG illustrations, 5-second launch splash, and PWA Service Worker.
+ * unified Title + ISBN Search, Book Detail screen (description, star rating, local notes, edit text & cover),
+ * custom Capybara & shelf prop PNG illustrations, ~2-second launch splash, and PWA Service Worker.
  */
 
 // ============================================================================
@@ -13,9 +13,11 @@ const DB_VERSION = 2;
 const STORE_SHELVES = "shelves";
 const STORE_PREFS = "prefs";
 const PREFS_KEY = "book_keeper_prefs_v2";
+const SPLASH_DURATION_MS = 2000;
 
 const DEFAULT_PREFS = {
   defaultShelf: "",
+  lastUsedShelf: "",
   soundEnabled: true,
   vibrateEnabled: true,
 };
@@ -206,7 +208,7 @@ function cleanBookScouterImageUrl(url) {
   return url.replace("._SL75_", "");
 }
 
-function compressCoverFile(file, maxWidth = 360, quality = 0.78) {
+function compressCoverFile(file, maxWidth = 480, quality = 0.8) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -372,6 +374,7 @@ class BookKeeperApp {
       activeStream: null,
       scanRafId: null,
       manualCoverDataUrl: "",
+      detailEditCoverDataUrl: "",
       activeBook: null,
       detailShelfCategory: "",
       detailBookIndex: -1,
@@ -404,6 +407,26 @@ class BookKeeperApp {
     await this.repo.savePrefs(this.prefs);
   }
 
+  async #rememberShelf(category) {
+    if (!category || !this.shelves.has(category)) return;
+    this.prefs.lastUsedShelf = category;
+    this.state.activeShelf = category;
+    await this.#savePrefs();
+  }
+
+  #getPreferredShelf() {
+    if (this.prefs.lastUsedShelf && this.shelves.has(this.prefs.lastUsedShelf)) {
+      return this.prefs.lastUsedShelf;
+    }
+    if (this.prefs.defaultShelf && this.shelves.has(this.prefs.defaultShelf)) {
+      return this.prefs.defaultShelf;
+    }
+    if (this.state.activeShelf && this.shelves.has(this.state.activeShelf)) {
+      return this.state.activeShelf;
+    }
+    return this.shelves.size > 0 ? [...this.shelves.keys()][0] : "";
+  }
+
   async init() {
     const [records, loadedPrefs] = await Promise.all([
       this.repo.getAllShelves(),
@@ -412,6 +435,7 @@ class BookKeeperApp {
     this.prefs = loadedPrefs;
     this.#syncShelfMap(records);
     this.#ensureBookDetailView();
+    this.#ensurePhotoCaptureInputs();
     this.#mountStaticIllustrations();
     this.#bindEvents();
     this.renderAll();
@@ -423,7 +447,38 @@ class BookKeeperApp {
       this.shelves.set(rec.category, rec);
     }
     if (!this.shelves.has(this.state.activeShelf)) {
-      this.state.activeShelf = this.shelves.size > 0 ? [...this.shelves.keys()][0] : "";
+      this.state.activeShelf = this.#getPreferredShelf();
+    }
+  }
+
+  #ensurePhotoCaptureInputs() {
+    const manualFile = document.getElementById("manual-cover-file");
+    if (manualFile && !document.getElementById("manual-cover-camera")) {
+      const camInput = document.createElement("input");
+      camInput.type = "file";
+      camInput.id = "manual-cover-camera";
+      camInput.accept = "image/*";
+      camInput.setAttribute("capture", "environment");
+      camInput.hidden = true;
+      manualFile.parentElement?.appendChild(camInput);
+
+      const camBtn = document.createElement("button");
+      camBtn.type = "button";
+      camBtn.id = "btn-manual-camera";
+      camBtn.className = "outline-pill-btn";
+      camBtn.textContent = "Use Camera";
+      camBtn.addEventListener("click", () => camInput.click());
+
+      const galBtn = document.createElement("button");
+      galBtn.type = "button";
+      galBtn.id = "btn-manual-gallery";
+      galBtn.className = "outline-pill-btn";
+      galBtn.textContent = "Choose Photo";
+      galBtn.addEventListener("click", () => manualFile.click());
+
+      manualFile.hidden = true;
+      manualFile.insertAdjacentElement("afterend", galBtn);
+      manualFile.insertAdjacentElement("afterend", camBtn);
     }
   }
 
@@ -445,6 +500,36 @@ class BookKeeperApp {
           <p id="detail-shelf-status" class="result-detail">Currently in "" shelf</p>
           <p id="detail-book-description" class="book-detail-description is-hidden"></p>
         </div>
+
+        <div class="book-edit-section">
+          <button type="button" id="btn-toggle-detail-edit" class="outline-pill-btn">Edit Book Info & Cover</button>
+          <form id="detail-edit-form" class="book-edit-form is-hidden">
+            <label class="book-notes-label" for="detail-edit-title">Title</label>
+            <input type="text" id="detail-edit-title" class="text-input" required />
+
+            <label class="book-notes-label" for="detail-edit-author">Author</label>
+            <input type="text" id="detail-edit-author" class="text-input" />
+
+            <label class="book-notes-label" for="detail-edit-isbn">ISBN</label>
+            <input type="text" id="detail-edit-isbn" class="text-input" />
+
+            <label class="book-notes-label" for="detail-edit-shelf">Shelf</label>
+            <select id="detail-edit-shelf" class="select-input"></select>
+
+            <div class="cover-capture-actions" style="display:flex;gap:8px;margin:8px 0;">
+              <button type="button" id="btn-detail-camera" class="outline-pill-btn">Use Camera</button>
+              <button type="button" id="btn-detail-gallery" class="outline-pill-btn">Choose from Gallery</button>
+            </div>
+            <input type="file" id="detail-cover-camera" accept="image/*" capture="environment" hidden />
+            <input type="file" id="detail-cover-gallery" accept="image/*" hidden />
+
+            <div style="display:flex;gap:8px;margin-top:8px;">
+              <button type="submit" id="btn-save-book-edit" class="peach-large-btn">Save Book</button>
+              <button type="button" id="btn-cancel-book-edit" class="outline-pill-btn">Cancel</button>
+            </div>
+          </form>
+        </div>
+
         <div id="detail-star-rating" class="star-rating-row" role="radiogroup" aria-label="Personal Rating"></div>
         <div class="book-notes-section">
           <label for="detail-book-notes" class="book-notes-label">Notes:</label>
@@ -463,15 +548,25 @@ class BookKeeperApp {
   }
 
   #mountStaticIllustrations() {
-    document.getElementById("shelf-hero-mascot").innerHTML = Artwork.sleepyCapybara();
-    document.getElementById("peeking-capy-slot").innerHTML = Artwork.peekingCapybara();
-    document.getElementById("capy-cash-slot").innerHTML = Artwork.moneyCapybara();
-    document.getElementById("capy-cool-slot").innerHTML = Artwork.coolCapybara();
+    const heroMascot = document.getElementById("shelf-hero-mascot");
+    if (heroMascot) heroMascot.innerHTML = Artwork.sleepyCapybara();
 
-    const widths = [3, 6, 2, 4, 8, 2, 5, 3, 7, 2, 4, 6, 2, 3, 7, 4, 2, 6, 3, 5, 2, 4, 7, 3, 5, 2, 6];
-    document.getElementById("barcode-placeholder").innerHTML = widths
-      .map((w) => `<span class="barcode-bar" style="width:${w}px"></span>`)
-      .join("");
+    const peekingSlot = document.getElementById("peeking-capy-slot");
+    if (peekingSlot) peekingSlot.innerHTML = Artwork.peekingCapybara();
+
+    const cashSlot = document.getElementById("capy-cash-slot");
+    if (cashSlot) cashSlot.innerHTML = Artwork.moneyCapybara();
+
+    const coolSlot = document.getElementById("capy-cool-slot");
+    if (coolSlot) coolSlot.innerHTML = Artwork.coolCapybara();
+
+    const barcodeEl = document.getElementById("barcode-placeholder");
+    if (barcodeEl) {
+      const widths = [3, 6, 2, 4, 8, 2, 5, 3, 7, 2, 4, 6, 2, 3, 7, 4, 2, 6, 3, 5, 2, 4, 7, 3, 5, 2, 6];
+      barcodeEl.innerHTML = widths
+        .map((w) => `<span class="barcode-bar" style="width:${w}px"></span>`)
+        .join("");
+    }
   }
 
   #bindEvents() {
@@ -523,7 +618,41 @@ class BookKeeperApp {
       this.renderShelfDetail();
     });
 
-    // Book Detail Screen: Local Notes Auto-Save & Return to Shelf
+    // Book Detail Screen: Edit Info & Cover, Local Notes Auto-Save & Return to Shelf
+    document.getElementById("btn-toggle-detail-edit")?.addEventListener("click", () => {
+      this.toggleDetailEditForm(true);
+    });
+    document.getElementById("btn-cancel-book-edit")?.addEventListener("click", () => {
+      this.toggleDetailEditForm(false);
+    });
+    document.getElementById("btn-detail-camera")?.addEventListener("click", () => {
+      document.getElementById("detail-cover-camera")?.click();
+    });
+    document.getElementById("btn-detail-gallery")?.addEventListener("click", () => {
+      document.getElementById("detail-cover-gallery")?.click();
+    });
+
+    const handleDetailCoverChange = async (e) => {
+      const file = e.target.files?.[0];
+      e.target.value = "";
+      if (!file) return;
+      this.state.detailEditCoverDataUrl = await compressCoverFile(file);
+      const coverSlot = document.getElementById("detail-cover-slot");
+      const fallbackCover = Artwork.blueBookFallback();
+      if (coverSlot) {
+        coverSlot.innerHTML = `<img src="${this.#escapeAttr(this.state.detailEditCoverDataUrl)}" alt="Updated cover" onerror="this.src='${fallbackCover}'" />`;
+      }
+      this.showToast("New cover ready — tap Save Book to keep.");
+    };
+
+    document.getElementById("detail-cover-camera")?.addEventListener("change", handleDetailCoverChange);
+    document.getElementById("detail-cover-gallery")?.addEventListener("change", handleDetailCoverChange);
+
+    document.getElementById("detail-edit-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      await this.saveEditedBookMetadata();
+    });
+
     const notesTextarea = document.getElementById("detail-book-notes");
     if (notesTextarea) {
       notesTextarea.addEventListener("input", () => {
@@ -540,7 +669,7 @@ class BookKeeperApp {
         clearTimeout(this._notesSaveTimer);
         await this.saveActiveBookDetails();
         if (this.state.detailShelfCategory && this.shelves.has(this.state.detailShelfCategory)) {
-          this.state.activeShelf = this.state.detailShelfCategory;
+          await this.#rememberShelf(this.state.detailShelfCategory);
           this.navigate("shelf");
         } else {
           this.navigate("library");
@@ -565,16 +694,14 @@ class BookKeeperApp {
     // CapyScanner Camera Toggle
     document.getElementById("btn-toggle-camera").addEventListener("click", () => this.toggleCamera());
 
-    // Unified Title & ISBN Search
+    // Unified Title & ISBN Search (x button visible by default)
     const lookupInput = document.getElementById("book-lookup-input");
     const clearLookupBtn = document.getElementById("btn-clear-lookup");
-    lookupInput.addEventListener("input", () => {
-      clearLookupBtn.classList.toggle("is-hidden", !lookupInput.value);
-    });
+    clearLookupBtn.classList.remove("is-hidden");
     clearLookupBtn.addEventListener("click", () => {
       lookupInput.value = "";
-      clearLookupBtn.classList.add("is-hidden");
       document.getElementById("title-search-results").classList.add("is-hidden");
+      lookupInput.focus();
     });
 
     document.getElementById("quick-search-form").addEventListener("submit", (e) => {
@@ -582,18 +709,24 @@ class BookKeeperApp {
       this.handleBookLookup(lookupInput.value);
     });
 
-    // Manual Book Entry & Cover Compression
-    document.getElementById("manual-cover-file").addEventListener("change", async (e) => {
+    // Manual Book Entry & Cover Compression (Gallery + Camera)
+    const handleManualCoverFile = async (e) => {
       const file = e.target.files?.[0];
+      e.target.value = "";
       if (!file) return;
       this.state.manualCoverDataUrl = await compressCoverFile(file);
       document.getElementById("manual-cover-preview-img").src = this.state.manualCoverDataUrl;
       document.getElementById("manual-cover-preview-box").classList.remove("is-hidden");
-    });
+    };
+
+    document.getElementById("manual-cover-file").addEventListener("change", handleManualCoverFile);
+    document.getElementById("manual-cover-camera")?.addEventListener("change", handleManualCoverFile);
 
     document.getElementById("btn-clear-manual-cover").addEventListener("click", () => {
       this.state.manualCoverDataUrl = "";
       document.getElementById("manual-cover-file").value = "";
+      const camEl = document.getElementById("manual-cover-camera");
+      if (camEl) camEl.value = "";
       document.getElementById("manual-cover-preview-box").classList.add("is-hidden");
     });
 
@@ -653,7 +786,17 @@ class BookKeeperApp {
         this.showToast("No shelves yet — tap 'add to new shelf' below!");
         return;
       }
-      document.getElementById("existing-shelf-picker").classList.toggle("is-hidden");
+      const picker = document.getElementById("existing-shelf-picker");
+      picker.classList.toggle("is-hidden");
+      const preferred = this.#getPreferredShelf();
+      const selectEl = document.getElementById("existing-shelf-select");
+      if (preferred && selectEl) selectEl.value = preferred;
+    });
+
+    document.getElementById("existing-shelf-select").addEventListener("change", async (e) => {
+      if (e.target.value) {
+        await this.#rememberShelf(e.target.value);
+      }
     });
 
     document.getElementById("btn-confirm-existing-shelf").addEventListener("click", async () => {
@@ -691,6 +834,7 @@ class BookKeeperApp {
 
     document.getElementById("pref-default-shelf").addEventListener("change", async (e) => {
       this.prefs.defaultShelf = e.target.value;
+      if (e.target.value) this.prefs.lastUsedShelf = e.target.value;
       await this.#savePrefs();
     });
 
@@ -709,6 +853,8 @@ class BookKeeperApp {
         await this.repo.clearAll();
         this.shelves.clear();
         this.state.activeShelf = "";
+        this.prefs.lastUsedShelf = "";
+        await this.#savePrefs();
         this.renderAll();
         this.closeDrawers();
         this.showToast("Local library cleared.");
@@ -719,17 +865,20 @@ class BookKeeperApp {
   // --------------------------------------------------------------------------
   // Navigation & Drawers
   // --------------------------------------------------------------------------
-  navigate(screen) {
+  async navigate(screen) {
     if (screen !== "scan" && this.state.isCameraActive) {
       this.stopCamera();
     }
     this.state.screen = screen;
 
     document.querySelectorAll(".screen-view").forEach((el) => el.classList.remove("is-active"));
-    document.getElementById(`view-${screen}`).classList.add("is-active");
+    document.getElementById(`view-${screen}`)?.classList.add("is-active");
 
     if (screen === "library") this.renderLibrary();
-    if (screen === "shelf") this.renderShelfDetail();
+    if (screen === "shelf") {
+      if (this.state.activeShelf) await this.#rememberShelf(this.state.activeShelf);
+      this.renderShelfDetail();
+    }
     if (screen === "result") this.renderResultScreen();
     if (screen === "book-detail") this.renderBookDetailScreen();
 
@@ -785,7 +934,7 @@ class BookKeeperApp {
     nav.querySelectorAll("[data-nav]").forEach((btn) => {
       btn.addEventListener("click", () => {
         if (btn.dataset.nav === "shelf") {
-          const targetCat = this.state.detailShelfCategory || activeShelf;
+          const targetCat = this.state.detailShelfCategory || activeShelf || this.#getPreferredShelf();
           if (this.shelves.has(targetCat)) {
             this.state.activeShelf = targetCat;
           } else if (this.shelves.size > 0) {
@@ -845,8 +994,8 @@ class BookKeeperApp {
       .join("");
 
     container.querySelectorAll("[data-open-shelf]").forEach((card) => {
-      card.addEventListener("click", () => {
-        this.state.activeShelf = card.dataset.openShelf;
+      card.addEventListener("click", async () => {
+        await this.#rememberShelf(card.dataset.openShelf);
         this.state.shelfEditMode = false;
         this.navigate("shelf");
       });
@@ -946,19 +1095,22 @@ class BookKeeperApp {
   }
 
   // --------------------------------------------------------------------------
-  // Shelf Book Detail Screen (Description, Star Rating, Local Notes)
+  // Shelf Book Detail Screen (Description, Star Rating, Local Notes, Edit)
   // --------------------------------------------------------------------------
   async openShelfBookDetail(category, index) {
     const shelf = this.shelves.get(category);
     if (!shelf || !shelf.books[index]) return;
 
+    await this.#rememberShelf(category);
     this.state.detailShelfCategory = category;
     this.state.detailBookIndex = index;
+    this.state.detailEditCoverDataUrl = shelf.books[index].image || "";
     const book = shelf.books[index];
 
     if (typeof book.rating !== "number") book.rating = 0;
     if (typeof book.notes !== "string") book.notes = "";
 
+    this.toggleDetailEditForm(false);
     this.navigate("book-detail");
 
     if (!book.description && (book.isbn13 || book.isbn10)) {
@@ -979,6 +1131,74 @@ class BookKeeperApp {
         }
       }
     }
+  }
+
+  toggleDetailEditForm(show) {
+    const form = document.getElementById("detail-edit-form");
+    const toggleBtn = document.getElementById("btn-toggle-detail-edit");
+    const shelf = this.shelves.get(this.state.detailShelfCategory);
+    const book = shelf?.books?.[this.state.detailBookIndex];
+    if (!form || !toggleBtn) return;
+
+    form.classList.toggle("is-hidden", !show);
+    toggleBtn.classList.toggle("is-hidden", show);
+
+    if (show && book) {
+      document.getElementById("detail-edit-title").value = book.title || "";
+      document.getElementById("detail-edit-author").value = book.author || "";
+      document.getElementById("detail-edit-isbn").value = book.isbn13 || book.isbn10 || "";
+      this.state.detailEditCoverDataUrl = book.image || "";
+
+      const shelfSelect = document.getElementById("detail-edit-shelf");
+      const categories = [...this.shelves.keys()];
+      shelfSelect.innerHTML = categories
+        .map(
+          (cat) =>
+            `<option value="${this.#escapeAttr(cat)}" ${cat === this.state.detailShelfCategory ? "selected" : ""}>${this.#escapeHtml(cat)}</option>`
+        )
+        .join("");
+    }
+  }
+
+  async saveEditedBookMetadata() {
+    const currentCat = this.state.detailShelfCategory;
+    const idx = this.state.detailBookIndex;
+    const currentShelf = this.shelves.get(currentCat);
+    const book = currentShelf?.books?.[idx];
+    if (!currentShelf || !book) return;
+
+    const newTitle = document.getElementById("detail-edit-title").value.trim();
+    if (!newTitle) {
+      this.showToast("Title cannot be empty.");
+      return;
+    }
+
+    const newAuthor = document.getElementById("detail-edit-author").value.trim() || "Unknown Author";
+    const cleanIsbn = normalizeIsbn(document.getElementById("detail-edit-isbn").value);
+    const targetCat = document.getElementById("detail-edit-shelf")?.value || currentCat;
+
+    book.title = newTitle;
+    book.author = newAuthor;
+    book.isbn10 = cleanIsbn.length === 10 ? cleanIsbn : cleanIsbn ? book.isbn10 : "";
+    book.isbn13 = cleanIsbn.length === 13 ? cleanIsbn : cleanIsbn;
+    book.image = this.state.detailEditCoverDataUrl;
+
+    if (targetCat !== currentCat && this.shelves.has(targetCat)) {
+      const targetShelf = this.shelves.get(targetCat);
+      currentShelf.books.splice(idx, 1);
+      targetShelf.books.push(book);
+      await Promise.all([this.repo.saveShelf(currentShelf), this.repo.saveShelf(targetShelf)]);
+      this.state.detailShelfCategory = targetCat;
+      this.state.detailBookIndex = targetShelf.books.length - 1;
+    } else {
+      await this.repo.saveShelf(currentShelf);
+    }
+
+    await this.#rememberShelf(this.state.detailShelfCategory);
+    this.toggleDetailEditForm(false);
+    this.renderBookDetailScreen();
+    this.renderDrawers();
+    this.showToast("Book updated!");
   }
 
   renderBookDetailScreen() {
@@ -1084,11 +1304,12 @@ class BookKeeperApp {
       flowNew.classList.remove("is-hidden");
       document.getElementById("existing-shelf-picker").classList.add("is-hidden");
 
+      const preferred = this.#getPreferredShelf();
       const categories = [...this.shelves.keys()];
       document.getElementById("existing-shelf-select").innerHTML = categories
         .map(
           (cat) =>
-            `<option value="${this.#escapeAttr(cat)}" ${cat === this.prefs.defaultShelf ? "selected" : ""}>${this.#escapeHtml(cat)}</option>`
+            `<option value="${this.#escapeAttr(cat)}" ${cat === preferred ? "selected" : ""}>${this.#escapeHtml(cat)}</option>`
         )
         .join("");
     }
@@ -1114,8 +1335,8 @@ class BookKeeperApp {
             .join("");
 
     jumpList.querySelectorAll("[data-jump-shelf]").forEach((item) => {
-      item.addEventListener("click", () => {
-        this.state.activeShelf = item.dataset.jumpShelf;
+      item.addEventListener("click", async () => {
+        await this.#rememberShelf(item.dataset.jumpShelf);
         this.closeDrawers();
         this.navigate("shelf");
       });
@@ -1129,8 +1350,9 @@ class BookKeeperApp {
     document.getElementById("export-single-shelf-select").innerHTML = optionsHtml;
     const defaultSelect = document.getElementById("pref-default-shelf");
     defaultSelect.innerHTML = optionsHtml;
-    if (this.shelves.has(this.prefs.defaultShelf)) {
-      defaultSelect.value = this.prefs.defaultShelf;
+    const selectedPref = this.#getPreferredShelf();
+    if (selectedPref && this.shelves.has(selectedPref)) {
+      defaultSelect.value = selectedPref;
     }
 
     document.getElementById("pref-sound-toggle").checked = Boolean(this.prefs.soundEnabled);
@@ -1164,9 +1386,12 @@ class BookKeeperApp {
         this.openConfirmModal("Delete Shelf", `Delete "${cat}" and all books inside it?`, async () => {
           await this.repo.deleteShelf(cat);
           this.shelves.delete(cat);
+          if (this.prefs.lastUsedShelf === cat) this.prefs.lastUsedShelf = "";
+          if (this.prefs.defaultShelf === cat) this.prefs.defaultShelf = "";
           if (this.state.activeShelf === cat) {
-            this.state.activeShelf = this.shelves.size > 0 ? [...this.shelves.keys()][0] : "";
+            this.state.activeShelf = this.#getPreferredShelf();
           }
+          await this.#savePrefs();
           this.renderAll();
           this.showToast(`Deleted "${cat}"`);
         });
@@ -1292,7 +1517,7 @@ class BookKeeperApp {
 
       const onBarcodeDetected = (rawText) => {
         const scannedCode = normalizeIsbn(rawText);
-        if (scannedCode.length === 13 || scannedCode.length === 10) {
+        if (isLikelyIsbn(scannedCode)) {
           this.triggerScanFeedback();
           this.stopCamera();
           const lookupInput = document.getElementById("book-lookup-input");
@@ -1420,7 +1645,7 @@ class BookKeeperApp {
   }
 
   // --------------------------------------------------------------------------
-  // Unified Title & ISBN Lookup Handler
+  // Unified Title & ISBN Lookup Handler (ISBN Strictly Matched by ISBN)
   // --------------------------------------------------------------------------
   async handleBookLookup(rawQuery) {
     const query = String(rawQuery || "").trim();
@@ -1476,18 +1701,20 @@ class BookKeeperApp {
   }
 
   // --------------------------------------------------------------------------
-  // Shelf & Book Mutations
+  // Shelf & Book Mutations (Match Only by Normalized ISBN)
   // --------------------------------------------------------------------------
   findBookLocation(book) {
     if (!book) return null;
-    const targetIsbn = normalizeIsbn(book.isbn13 || book.isbn10);
-    const targetTitle = book.title.trim().toLowerCase();
+    const targetIsbn13 = normalizeIsbn(book.isbn13);
+    const targetIsbn10 = normalizeIsbn(book.isbn10);
+    const targetCodes = new Set([targetIsbn13, targetIsbn10].filter(Boolean));
+    if (targetCodes.size === 0) return null;
 
     for (const [category, shelf] of this.shelves.entries()) {
       const index = shelf.books.findIndex((item) => {
-        const itemIsbn = normalizeIsbn(item.isbn13 || item.isbn10);
-        if (targetIsbn && itemIsbn && targetIsbn === itemIsbn) return true;
-        return item.title.trim().toLowerCase() === targetTitle;
+        const item13 = normalizeIsbn(item.isbn13);
+        const item10 = normalizeIsbn(item.isbn10);
+        return (item13 && targetCodes.has(item13)) || (item10 && targetCodes.has(item10));
       });
       if (index !== -1) {
         return { category, index };
@@ -1514,7 +1741,7 @@ class BookKeeperApp {
       notes: typeof book.notes === "string" ? book.notes : "",
     });
     await this.repo.saveShelf(shelf);
-    this.state.activeShelf = category;
+    await this.#rememberShelf(category);
     this.renderDrawers();
 
     this.openAlertModal(
@@ -1537,7 +1764,7 @@ class BookKeeperApp {
       const record = { category: trimmed, books: [], updatedAt: Date.now() };
       await this.repo.saveShelf(record);
       this.shelves.set(trimmed, record);
-      if (!this.state.activeShelf) this.state.activeShelf = trimmed;
+      await this.#rememberShelf(trimmed);
       this.renderAll();
       this.showToast(`Created "${trimmed}" shelf!`);
       if (onCreated) await onCreated(trimmed);
@@ -1560,6 +1787,10 @@ class BookKeeperApp {
       await this.repo.saveShelf(updated);
       this.shelves.set(trimmed, updated);
 
+      if (this.prefs.lastUsedShelf === oldCategory) {
+        this.prefs.lastUsedShelf = trimmed;
+        await this.#savePrefs();
+      }
       if (this.state.activeShelf === oldCategory) {
         this.state.activeShelf = trimmed;
       }
@@ -1741,7 +1972,7 @@ class BookKeeperApp {
   }
 }
 
-// Bootstrap Application, 5-Second Launch Splash & Register PWA Service Worker
+// Bootstrap Application, ~2-Second Launch Splash & Register PWA Service Worker
 window.addEventListener("DOMContentLoaded", () => {
   const splash = document.getElementById("launch-splash");
   const themeMeta = document.querySelector('meta[name="theme-color"]');
@@ -1750,11 +1981,11 @@ window.addEventListener("DOMContentLoaded", () => {
     if (!splash || splash.classList.contains("is-fading")) return;
     splash.classList.add("is-fading");
     if (themeMeta) themeMeta.setAttribute("content", "#E3B38D");
-    setTimeout(() => splash.remove(), 500);
+    setTimeout(() => splash.remove(), 300);
   };
 
   if (splash) {
-    setTimeout(dismissSplash, 5000);
+    setTimeout(dismissSplash, SPLASH_DURATION_MS);
   }
 
   const app = new BookKeeperApp();
