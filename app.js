@@ -2,7 +2,8 @@
  * Book Keeper (Spinda's Bookshelf App)
  * Clean-slate IndexedDB storage, hardware-accelerated BarcodeDetector + ZXing fallback,
  * BookScouter v4 ISBN lookup, Book Detail screen (description, star rating, local notes, edit text & cover),
- * custom Capybara & shelf prop PNG illustrations, ~2-second launch splash, and PWA Service Worker.
+ * multi-shelf membership per book, custom Capybara & shelf prop PNG illustrations,
+ * ~2-second launch splash, and PWA Service Worker.
  */
 
 // ============================================================================
@@ -388,6 +389,7 @@ class BookKeeperApp {
     this.#syncShelfMap(records);
     this.#ensureBookDetailView();
     this.#ensurePhotoCaptureInputs();
+    this.#ensureMultiShelfResultUi();
     this.#mountStaticIllustrations();
     this.#bindEvents();
     this.renderAll();
@@ -417,6 +419,50 @@ class BookKeeperApp {
     if (galBtn && manualFile && !galBtn.dataset.bound) {
       galBtn.dataset.bound = "true";
       galBtn.addEventListener("click", () => manualFile.click());
+    }
+  }
+
+  #ensureMultiShelfResultUi() {
+    const existingBtn = document.getElementById("btn-toggle-existing-shelves");
+    if (!existingBtn) return;
+
+    existingBtn.textContent = "Choose shelves";
+
+    const picker = document.getElementById("existing-shelf-picker");
+    if (!picker) return;
+
+    let checklist = document.getElementById("multi-shelf-checklist");
+    if (!checklist) {
+      checklist = document.createElement("div");
+      checklist.id = "multi-shelf-checklist";
+      checklist.className = "multi-shelf-checklist";
+      picker.insertBefore(checklist, picker.firstChild);
+    }
+
+    const selectEl = document.getElementById("existing-shelf-select");
+    if (selectEl) {
+      selectEl.classList.add("is-hidden");
+    }
+
+    const confirmBtn = document.getElementById("btn-confirm-existing-shelf");
+    if (confirmBtn) {
+      confirmBtn.textContent = "Save Shelves";
+    }
+
+    const ownedFlow = document.getElementById("result-flow-owned");
+    if (ownedFlow && !document.getElementById("btn-manage-owned-shelves")) {
+      const manageBtn = document.createElement("button");
+      manageBtn.type = "button";
+      manageBtn.id = "btn-manage-owned-shelves";
+      manageBtn.className = "peach-large-btn";
+      manageBtn.textContent = "Add / Edit shelves";
+
+      const viewBtn = document.getElementById("btn-view-in-shelf");
+      if (viewBtn && viewBtn.parentNode === ownedFlow) {
+        viewBtn.insertAdjacentElement("afterend", manageBtn);
+      } else {
+        ownedFlow.appendChild(manageBtn);
+      }
     }
   }
 
@@ -706,28 +752,58 @@ class BookKeeperApp {
       this.openBookResult(book);
     });
 
-    // Result Screen Actions
+    // Result Screen Actions (Multi-Shelf Aware)
     document.getElementById("btn-view-in-shelf").addEventListener("click", () => {
-      const match = this.findBookLocation(this.state.activeBook);
-      if (match) {
-        this.openShelfBookDetail(match.category, match.index);
-      }
+      const matches = this.findAllBookLocations(this.state.activeBook);
+      if (matches.length === 0) return;
+      const preferred =
+        matches.find((m) => m.category === this.state.activeShelf) ||
+        matches.find((m) => m.category === this.prefs.lastUsedShelf) ||
+        matches[0];
+      this.openShelfBookDetail(preferred.category, preferred.index);
+    });
+
+    document.getElementById("btn-manage-owned-shelves")?.addEventListener("click", () => {
+      this.openMultiShelfAssignerForActiveBook();
     });
 
     document.getElementById("btn-remove-from-shelf").addEventListener("click", async () => {
-      const match = this.findBookLocation(this.state.activeBook);
-      if (!match) return;
+      const matches = this.findAllBookLocations(this.state.activeBook);
+      if (matches.length === 0) return;
       const bookTitle = this.state.activeBook.title;
-      const shelf = this.shelves.get(match.category);
-      shelf.books.splice(match.index, 1);
-      await this.repo.saveShelf(shelf);
-      this.renderDrawers();
 
-      this.openAlertModal(
-        "Book Removed",
-        `"${bookTitle}" has been removed from your "${match.category}" shelf.`,
-        () => {
-          this.navigate("scan");
+      if (matches.length === 1) {
+        const match = matches[0];
+        const shelf = this.shelves.get(match.category);
+        shelf.books.splice(match.index, 1);
+        await this.repo.saveShelf(shelf);
+        this.renderDrawers();
+
+        this.openAlertModal(
+          "Book Removed",
+          `"${bookTitle}" has been removed from your "${match.category}" shelf.`,
+          () => {
+            this.navigate("scan");
+          }
+        );
+        return;
+      }
+
+      const target =
+        matches.find((m) => m.category === this.state.activeShelf) ||
+        matches.find((m) => m.category === this.prefs.lastUsedShelf) ||
+        matches[0];
+
+      this.openConfirmModal(
+        "Remove from Shelf",
+        `Remove "${bookTitle}" from "${target.category}"? (It will stay on your other shelves.)`,
+        async () => {
+          const shelf = this.shelves.get(target.category);
+          shelf.books.splice(target.index, 1);
+          await this.repo.saveShelf(shelf);
+          this.renderDrawers();
+          this.renderResultScreen();
+          this.showToast(`Removed from "${target.category}"`);
         }
       );
     });
@@ -738,22 +814,21 @@ class BookKeeperApp {
         return;
       }
       const picker = document.getElementById("existing-shelf-picker");
-      picker.classList.toggle("is-hidden");
-      const preferred = this.#getPreferredShelf();
-      const selectEl = document.getElementById("existing-shelf-select");
-      if (preferred && selectEl) selectEl.value = preferred;
-    });
-
-    document.getElementById("existing-shelf-select").addEventListener("change", async (e) => {
-      if (e.target.value) {
-        await this.#rememberShelf(e.target.value);
+      const willShow = picker.classList.contains("is-hidden");
+      if (willShow) {
+        this.renderMultiShelfChecklist();
       }
+      picker.classList.toggle("is-hidden", !willShow);
     });
 
     document.getElementById("btn-confirm-existing-shelf").addEventListener("click", async () => {
-      const category = document.getElementById("existing-shelf-select").value;
-      if (!category || !this.state.activeBook) return;
-      await this.addBookToShelf(category, this.state.activeBook);
+      if (!this.state.activeBook) return;
+      const checkedCategories = this.#getSelectedChecklistCategories();
+      if (checkedCategories.length === 0) {
+        this.showToast("Select at least one shelf.");
+        return;
+      }
+      await this.setBookShelves(this.state.activeBook, checkedCategories, { allowRemoval: false });
     });
 
     document.getElementById("btn-add-to-new-shelf").addEventListener("click", () => {
@@ -1256,11 +1331,18 @@ class BookKeeperApp {
 
     if (targetCat !== currentCat && this.shelves.has(targetCat)) {
       const targetShelf = this.shelves.get(targetCat);
+      const alreadyInTarget = this.findBookInShelf(targetCat, book);
       currentShelf.books.splice(idx, 1);
-      targetShelf.books.push(book);
-      await Promise.all([this.repo.saveShelf(currentShelf), this.repo.saveShelf(targetShelf)]);
-      this.state.detailShelfCategory = targetCat;
-      this.state.detailBookIndex = targetShelf.books.length - 1;
+      if (!alreadyInTarget) {
+        targetShelf.books.push(book);
+        await Promise.all([this.repo.saveShelf(currentShelf), this.repo.saveShelf(targetShelf)]);
+        this.state.detailShelfCategory = targetCat;
+        this.state.detailBookIndex = targetShelf.books.length - 1;
+      } else {
+        await this.repo.saveShelf(currentShelf);
+        this.state.detailShelfCategory = targetCat;
+        this.state.detailBookIndex = alreadyInTarget.index;
+      }
     } else {
       await this.repo.saveShelf(currentShelf);
     }
@@ -1285,7 +1367,13 @@ class BookKeeperApp {
     document.getElementById("detail-book-title").textContent = book.title;
     document.getElementById("detail-book-author").textContent = `Author: ${book.author || "author"}`;
     document.getElementById("detail-book-isbn").textContent = `ISBN: ${book.isbn13 || book.isbn10 || "N/A"}`;
-    document.getElementById("detail-shelf-status").textContent = `Currently in "${this.state.detailShelfCategory}" shelf`;
+
+    const allMatches = this.findAllBookLocations(book);
+    const shelfNames = allMatches.map((m) => m.category);
+    document.getElementById("detail-shelf-status").textContent =
+      shelfNames.length > 1
+        ? `Viewing "${this.state.detailShelfCategory}" (also in: ${shelfNames.filter((c) => c !== this.state.detailShelfCategory).join(", ")})`
+        : `Currently in "${this.state.detailShelfCategory}" shelf`;
 
     const descEl = document.getElementById("detail-book-description");
     const cleanDesc = stripHtmlToText(book.description || "");
@@ -1349,6 +1437,111 @@ class BookKeeperApp {
     if (indicator) indicator.textContent = "Saved locally";
   }
 
+  renderMultiShelfChecklist(selectedOverride = null) {
+    const checklist = document.getElementById("multi-shelf-checklist");
+    if (!checklist) return;
+
+    const categories = [...this.shelves.keys()];
+    if (categories.length === 0) {
+      checklist.innerHTML = `<div class="multi-shelf-empty">No shelves created yet.</div>`;
+      return;
+    }
+
+    const currentMatches = this.findAllBookLocations(this.state.activeBook);
+    const ownedSet = new Set(currentMatches.map((m) => m.category));
+    const preferred = this.#getPreferredShelf();
+
+    let selectedSet;
+    if (selectedOverride instanceof Set) {
+      selectedSet = new Set(selectedOverride);
+    } else if (ownedSet.size > 0) {
+      selectedSet = new Set(ownedSet);
+    } else if (preferred && this.shelves.has(preferred)) {
+      selectedSet = new Set([preferred]);
+    } else {
+      selectedSet = new Set();
+    }
+
+    checklist.innerHTML = categories
+      .map((cat) => {
+        const isChecked = selectedSet.has(cat);
+        const alreadyOwned = ownedSet.has(cat);
+        return `
+          <label class="multi-shelf-option">
+            <input type="checkbox" value="${this.#escapeAttr(cat)}" ${isChecked ? "checked" : ""} />
+            <span class="multi-shelf-name">${this.#escapeHtml(cat)}</span>
+            ${alreadyOwned ? `<span class="multi-shelf-tag">In shelf</span>` : ""}
+          </label>
+        `;
+      })
+      .join("");
+  }
+
+  #getSelectedChecklistCategories() {
+    const checklist = document.getElementById("multi-shelf-checklist");
+    if (!checklist) return [];
+    return [...checklist.querySelectorAll('input[type="checkbox"]:checked')].map((el) => el.value);
+  }
+
+  openMultiShelfAssignerForActiveBook() {
+    if (!this.state.activeBook) return;
+    if (this.shelves.size === 0) {
+      this.showToast("Create a shelf first!");
+      return;
+    }
+
+    const modal = document.getElementById("app-modal");
+    const titleEl = document.getElementById("modal-title");
+    const msgEl = document.getElementById("modal-message");
+    const inputEl = document.getElementById("modal-input");
+    const confirmBtn = document.getElementById("btn-modal-confirm");
+    const cancelBtn = document.getElementById("btn-modal-cancel");
+    const card = modal.querySelector(".modal-card");
+
+    const ownedCategories = new Set(
+      this.findAllBookLocations(this.state.activeBook).map((m) => m.category)
+    );
+
+    titleEl.textContent = "Shelves for this Book";
+    msgEl.textContent = `Check every shelf where "${this.state.activeBook.title}" belongs:`;
+    msgEl.classList.remove("is-hidden");
+    inputEl.classList.add("is-hidden");
+
+    const pickerBox = document.createElement("div");
+    pickerBox.className = "multi-shelf-checklist";
+    pickerBox.innerHTML = [...this.shelves.keys()]
+      .map(
+        (cat) => `
+        <label class="multi-shelf-option">
+          <input type="checkbox" value="${this.#escapeAttr(cat)}" ${ownedCategories.has(cat) ? "checked" : ""} />
+          <span class="multi-shelf-name">${this.#escapeHtml(cat)}</span>
+        </label>
+      `
+      )
+      .join("");
+
+    card.insertBefore(pickerBox, card.querySelector(".modal-actions"));
+    modal.classList.remove("is-hidden");
+
+    const cleanup = () => {
+      pickerBox.remove();
+      modal.classList.add("is-hidden");
+      confirmBtn.removeEventListener("click", handleConfirm);
+      cancelBtn.removeEventListener("click", cleanup);
+    };
+
+    const handleConfirm = async () => {
+      const selected = [...pickerBox.querySelectorAll('input[type="checkbox"]:checked')].map(
+        (cb) => cb.value
+      );
+      cleanup();
+      await this.setBookShelves(this.state.activeBook, selected, { allowRemoval: true });
+    };
+
+    confirmBtn.addEventListener("click", handleConfirm);
+    cancelBtn.addEventListener("click", cleanup);
+  }
+
   renderResultScreen() {
     const book = this.state.activeBook;
     if (!book) return;
@@ -1362,13 +1555,17 @@ class BookKeeperApp {
     document.getElementById("result-book-author").textContent = `Author: ${book.author || "author"}`;
     document.getElementById("result-book-isbn").textContent = `ISBN: ${book.isbn13 || book.isbn10 || "N/A"}`;
 
-    const match = this.findBookLocation(book);
+    const matches = this.findAllBookLocations(book);
     const statusEl = document.getElementById("result-owned-status");
     const flowOwned = document.getElementById("result-flow-owned");
     const flowNew = document.getElementById("result-flow-new");
 
-    if (match) {
-      statusEl.textContent = `Currently in "${match.category}" shelf`;
+    if (matches.length > 0) {
+      const shelfListText = matches.map((m) => `"${m.category}"`).join(", ");
+      statusEl.textContent =
+        matches.length === 1
+          ? `Currently in ${shelfListText} shelf`
+          : `Currently in shelves: ${shelfListText}`;
       statusEl.classList.remove("is-hidden");
       flowOwned.classList.remove("is-hidden");
       flowNew.classList.add("is-hidden");
@@ -1377,15 +1574,7 @@ class BookKeeperApp {
       flowOwned.classList.add("is-hidden");
       flowNew.classList.remove("is-hidden");
       document.getElementById("existing-shelf-picker").classList.add("is-hidden");
-
-      const preferred = this.#getPreferredShelf();
-      const categories = [...this.shelves.keys()];
-      document.getElementById("existing-shelf-select").innerHTML = categories
-        .map(
-          (cat) =>
-            `<option value="${this.#escapeAttr(cat)}" ${cat === preferred ? "selected" : ""}>${this.#escapeHtml(cat)}</option>`
-        )
-        .join("");
+      this.renderMultiShelfChecklist();
     }
   }
 
@@ -1739,26 +1928,56 @@ class BookKeeperApp {
   }
 
   // --------------------------------------------------------------------------
-  // Shelf & Book Mutations (Match Only by Normalized ISBN)
+  // Shelf & Book Mutations (Multi-Shelf Aware, Deduplicated per Shelf)
   // --------------------------------------------------------------------------
-  findBookLocation(book) {
-    if (!book) return null;
-    const targetIsbn13 = normalizeIsbn(book.isbn13);
-    const targetIsbn10 = normalizeIsbn(book.isbn10);
-    const targetCodes = new Set([targetIsbn13, targetIsbn10].filter(Boolean));
-    if (targetCodes.size === 0) return null;
+  #bookMatchesItem(book, item) {
+    if (!book || !item) return false;
+    const targetCodes = new Set(
+      [normalizeIsbn(book.isbn13), normalizeIsbn(book.isbn10)].filter(Boolean)
+    );
+    if (targetCodes.size > 0) {
+      const item13 = normalizeIsbn(item.isbn13);
+      const item10 = normalizeIsbn(item.isbn10);
+      return (item13 && targetCodes.has(item13)) || (item10 && targetCodes.has(item10));
+    }
+    return (
+      String(item.title || "").trim().toLowerCase() === String(book.title || "").trim().toLowerCase() &&
+      String(item.author || "").trim().toLowerCase() === String(book.author || "").trim().toLowerCase()
+    );
+  }
 
+  findBookInShelf(category, book) {
+    const shelf = this.shelves.get(category);
+    if (!shelf || !Array.isArray(shelf.books)) return null;
+    const index = shelf.books.findIndex((item) => this.#bookMatchesItem(book, item));
+    return index !== -1 ? { category, index, book: shelf.books[index] } : null;
+  }
+
+  findAllBookLocations(book) {
+    if (!book) return [];
+    const locations = [];
     for (const [category, shelf] of this.shelves.entries()) {
-      const index = shelf.books.findIndex((item) => {
-        const item13 = normalizeIsbn(item.isbn13);
-        const item10 = normalizeIsbn(item.isbn10);
-        return (item13 && targetCodes.has(item13)) || (item10 && targetCodes.has(item10));
-      });
+      const index = shelf.books.findIndex((item) => this.#bookMatchesItem(book, item));
       if (index !== -1) {
-        return { category, index };
+        locations.push({ category, index });
       }
     }
-    return null;
+    return locations;
+  }
+
+  findBookLocation(book) {
+    const all = this.findAllBookLocations(book);
+    return all[0] || null;
+  }
+
+  #cloneBookRecord(book) {
+    return {
+      ...book,
+      image: cleanBookScouterImageUrl(book.image || ""),
+      description: stripHtmlToText(book.description || ""),
+      rating: typeof book.rating === "number" ? book.rating : 0,
+      notes: typeof book.notes === "string" ? book.notes : "",
+    };
   }
 
   openBookResult(book) {
@@ -1772,13 +1991,9 @@ class BookKeeperApp {
       shelf = { category, books: [], updatedAt: Date.now() };
       this.shelves.set(category, shelf);
     }
-    shelf.books.push({
-      ...book,
-      image: cleanBookScouterImageUrl(book.image || ""),
-      description: stripHtmlToText(book.description || ""),
-      rating: typeof book.rating === "number" ? book.rating : 0,
-      notes: typeof book.notes === "string" ? book.notes : "",
-    });
+    if (!this.findBookInShelf(category, book)) {
+      shelf.books.push(this.#cloneBookRecord(book));
+    }
     await this.repo.saveShelf(shelf);
     await this.#rememberShelf(category);
     this.renderDrawers();
@@ -1790,6 +2005,52 @@ class BookKeeperApp {
         this.navigate("scan");
       }
     );
+  }
+
+  async setBookShelves(book, targetCategories, { allowRemoval = false } = {}) {
+    if (!book) return;
+    const targetSet = new Set(targetCategories);
+    const modifiedShelves = [];
+    const addedTo = [];
+    const removedFrom = [];
+
+    for (const [category, shelf] of this.shelves.entries()) {
+      const existingIdx = shelf.books.findIndex((item) => this.#bookMatchesItem(book, item));
+      const shouldBeInShelf = targetSet.has(category);
+
+      if (shouldBeInShelf && existingIdx === -1) {
+        shelf.books.push(this.#cloneBookRecord(book));
+        shelf.updatedAt = Date.now();
+        modifiedShelves.push(shelf);
+        addedTo.push(category);
+      } else if (!shouldBeInShelf && existingIdx !== -1 && allowRemoval) {
+        shelf.books.splice(existingIdx, 1);
+        shelf.updatedAt = Date.now();
+        modifiedShelves.push(shelf);
+        removedFrom.push(category);
+      }
+    }
+
+    await Promise.all(modifiedShelves.map((s) => this.repo.saveShelf(s)));
+    if (addedTo.length > 0) {
+      await this.#rememberShelf(addedTo[addedTo.length - 1]);
+    }
+    this.renderDrawers();
+
+    if (allowRemoval) {
+      this.renderResultScreen();
+      this.showToast(`Updated shelves for "${book.title}"`);
+      return;
+    }
+
+    const summary =
+      addedTo.length > 0
+        ? `"${book.title}" is now on: ${addedTo.map((c) => `"${c}"`).join(", ")}.`
+        : `"${book.title}" is already on your selected shelf${targetSet.size === 1 ? "" : "ves"}.`;
+
+    this.openAlertModal("Shelves Updated!", summary, () => {
+      this.navigate("scan");
+    });
   }
 
   promptCreateShelf(onCreated) {
