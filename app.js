@@ -2,7 +2,7 @@
  * Book Keeper (Spinda's Bookshelf App)
  * Clean-slate IndexedDB storage, hardware-accelerated BarcodeDetector + ZXing fallback,
  * unified Title + ISBN Search, Book Detail screen (description, star rating, local notes),
- * custom Capybara & shelf prop PNG illustrations, and PWA Service Worker registration.
+ * custom Capybara & shelf prop PNG illustrations, 5-second launch splash, and PWA Service Worker.
  */
 
 // ============================================================================
@@ -1741,8 +1741,22 @@ class BookKeeperApp {
   }
 }
 
-// Bootstrap Application & Register PWA Service Worker
+// Bootstrap Application, 5-Second Launch Splash & Register PWA Service Worker
 window.addEventListener("DOMContentLoaded", () => {
+  const splash = document.getElementById("launch-splash");
+  const themeMeta = document.querySelector('meta[name="theme-color"]');
+
+  const dismissSplash = () => {
+    if (!splash || splash.classList.contains("is-fading")) return;
+    splash.classList.add("is-fading");
+    if (themeMeta) themeMeta.setAttribute("content", "#E3B38D");
+    setTimeout(() => splash.remove(), 500);
+  };
+
+  if (splash) {
+    setTimeout(dismissSplash, 5000);
+  }
+
   const app = new BookKeeperApp();
   app.init();
 

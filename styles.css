@@ -42,6 +42,43 @@ body {
   display: none !important;
 }
 
+/* 5-Second Launch Splash Screen */
+.launch-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: #fcf5eb;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  transition: opacity 0.45s ease, visibility 0.45s ease;
+}
+
+.launch-splash.is-fading {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.launch-splash-img {
+  width: min(86vw, 380px);
+  height: auto;
+  object-fit: contain;
+  animation: splashPopIn 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes splashPopIn {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
 /* App Shell */
 .app-shell {
   max-width: 480px;
