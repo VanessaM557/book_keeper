@@ -495,12 +495,19 @@ class BookKeeperApp {
     document.getElementById("btn-remove-from-shelf").addEventListener("click", async () => {
       const match = this.findBookLocation(this.state.activeBook);
       if (!match) return;
+      const bookTitle = this.state.activeBook.title;
       const shelf = this.shelves.get(match.category);
       shelf.books.splice(match.index, 1);
       await this.repo.saveShelf(shelf);
-      this.showToast(`Removed from "${match.category}"`);
-      this.renderResultScreen();
       this.renderDrawers();
+
+      this.openAlertModal(
+        "Book Removed",
+        `"${bookTitle}" has been removed from your "${match.category}" shelf.`,
+        () => {
+          this.navigate("scan");
+        }
+      );
     });
 
     document.getElementById("btn-toggle-existing-shelves").addEventListener("click", () => {
@@ -1249,9 +1256,15 @@ class BookKeeperApp {
     shelf.books.push(book);
     await this.repo.saveShelf(shelf);
     this.state.activeShelf = category;
-    this.showToast(`Added to "${category}"!`);
-    this.renderResultScreen();
     this.renderDrawers();
+
+    this.openAlertModal(
+      "Book Added!",
+      `"${book.title}" has been added to your "${category}" shelf.`,
+      () => {
+        this.navigate("scan");
+      }
+    );
   }
 
   promptCreateShelf(onCreated) {
@@ -1417,6 +1430,32 @@ class BookKeeperApp {
     const cancelBtn = document.getElementById("btn-modal-cancel");
     confirmBtn.addEventListener("click", handleConfirm);
     cancelBtn.addEventListener("click", cleanup);
+  }
+
+  openAlertModal(title, message, onOkay) {
+    const modal = document.getElementById("app-modal");
+    const msgEl = document.getElementById("modal-message");
+    const inputEl = document.getElementById("modal-input");
+    const confirmBtn = document.getElementById("btn-modal-confirm");
+    const cancelBtn = document.getElementById("btn-modal-cancel");
+
+    document.getElementById("modal-title").textContent = title;
+    msgEl.textContent = message;
+    msgEl.classList.remove("is-hidden");
+    inputEl.classList.add("is-hidden");
+    cancelBtn.classList.add("is-hidden");
+    confirmBtn.textContent = "Okay";
+    modal.classList.remove("is-hidden");
+
+    const handleOkay = async () => {
+      modal.classList.add("is-hidden");
+      cancelBtn.classList.remove("is-hidden");
+      confirmBtn.textContent = "Confirm";
+      confirmBtn.removeEventListener("click", handleOkay);
+      if (onOkay) await onOkay();
+    };
+
+    confirmBtn.addEventListener("click", handleOkay);
   }
 
   showToast(message) {
