@@ -68,7 +68,7 @@ class ShelfRepository {
         updatedAt: Date.now(),
       });
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+      req.onerror = () => reject(req.error);
     });
   }
 
@@ -78,7 +78,7 @@ class ShelfRepository {
       const tx = db.transaction(STORE_SHELVES, "readwrite");
       tx.objectStore(STORE_SHELVES).delete(category);
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+      req.onerror = () => reject(req.error);
     });
   }
 
@@ -133,28 +133,7 @@ const Artwork = {
   },
 
   bookStack() {
-    const spines = [
-      { w: 12, h: 52, c: "#2E2E30" },
-      { w: 13, h: 50, c: "#898E88" },
-      { w: 13, h: 53, c: "#D8CDBB" },
-      { w: 14, h: 60, c: "#967458" },
-      { w: 12, h: 58, c: "#DF846E" },
-      { w: 13, h: 55, c: "#F1E6D6" },
-      { w: 13, h: 48, c: "#2B2D2F" },
-      { w: 12, h: 49, c: "#99938B" },
-      { w: 13, h: 51, c: "#7B6B56" },
-      { w: 13, h: 53, c: "#E4B596" },
-    ];
-    return `<svg viewBox="0 0 144 66" width="136" height="62">
-      ${spines
-        .map((s, idx) => {
-          const x = 4 + idx * 13.5;
-          const y = 64 - s.h;
-          const rot = idx === spines.length - 1 ? ` transform="rotate(-6 ${x} 64)"` : "";
-          return `<rect x="${x}" y="${y}" width="${s.w}" height="${s.h}" rx="2" fill="${s.c}" stroke="#2B211D" stroke-width="1.5"${rot}/>`;
-        })
-        .join("")}
-    </svg>`;
+    return `<img src="./books.png" alt="Books on shelf" class="shelf-prop-img shelf-prop-books" />`;
   },
 
   sleepyCapybara() {
@@ -421,33 +400,19 @@ class BookKeeperApp {
   }
 
   #ensurePhotoCaptureInputs() {
+    const camBtn = document.getElementById("btn-manual-camera");
+    const camInput = document.getElementById("manual-cover-camera");
+    const galBtn = document.getElementById("btn-manual-gallery");
     const manualFile = document.getElementById("manual-cover-file");
-    if (manualFile && !document.getElementById("manual-cover-camera")) {
-      const camInput = document.createElement("input");
-      camInput.type = "file";
-      camInput.id = "manual-cover-camera";
-      camInput.accept = "image/*";
-      camInput.setAttribute("capture", "environment");
-      camInput.hidden = true;
-      manualFile.parentElement?.appendChild(camInput);
 
-      const camBtn = document.createElement("button");
-      camBtn.type = "button";
-      camBtn.id = "btn-manual-camera";
-      camBtn.className = "outline-pill-btn";
-      camBtn.textContent = "Use Camera";
+    if (camBtn && camInput && !camBtn.dataset.bound) {
+      camBtn.dataset.bound = "true";
       camBtn.addEventListener("click", () => camInput.click());
+    }
 
-      const galBtn = document.createElement("button");
-      galBtn.type = "button";
-      galBtn.id = "btn-manual-gallery";
-      galBtn.className = "outline-pill-btn";
-      galBtn.textContent = "Choose Photo";
+    if (galBtn && manualFile && !galBtn.dataset.bound) {
+      galBtn.dataset.bound = "true";
       galBtn.addEventListener("click", () => manualFile.click());
-
-      manualFile.hidden = true;
-      manualFile.insertAdjacentElement("afterend", galBtn);
-      manualFile.insertAdjacentElement("afterend", camBtn);
     }
   }
 
