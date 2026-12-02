@@ -278,30 +278,51 @@ async function lookupBookByIsbn(rawIsbn) {
     throw new Error("Please enter a valid ISBN-10 or ISBN-13.");
   }
 
-  const url = `${BOOKSCOUTER_SEARCH_URL}?term=${encodeURIComponent(isbn)}&itemsPerPage=10&page=1`;
-  const res = await fetch(url);
-  if (!res.ok) {
-    throw new Error(`BookScouter lookup failed (${res.status}).`);
+  const endpoints = [
+    `/api/isbn/${encodeURIComponent(isbn)}`,
+    `${BOOKSCOUTER_SEARCH_URL}?term=${encodeURIComponent(isbn)}&itemsPerPage=10&page=1`,
+  ];
+
+  let lastError = null;
+
+  for (const endpoint of endpoints) {
+    try {
+      const res = await fetch(endpoint);
+      if (!res.ok) {
+        lastError = new Error(`BookScouter lookup failed (${res.status}).`);
+        continue;
+      }
+
+      const payload = await res.json();
+      const members = Array.isArray(payload?.["hydra:member"])
+        ? payload["hydra:member"]
+        : Array.isArray(payload?.data)
+          ? payload.data
+          : Array.isArray(payload?.books)
+            ? payload.books
+            : [];
+
+      for (const rawItem of members) {
+        const parsed = parseBookScouterMember(rawItem, isbn);
+        if (parsed) return parsed;
+      }
+
+      return {
+        title: `Book (${isbn})`,
+        author: "Unknown Author",
+        image: "",
+        isbn10: isbn.length === 10 ? isbn : "",
+        isbn13: isbn.length === 13 ? isbn : isbn,
+        description: "",
+        rating: 0,
+        notes: "",
+      };
+    } catch (err) {
+      lastError = err;
+    }
   }
 
-  const payload = await res.json();
-  const members = Array.isArray(payload?.["hydra:member"]) ? payload["hydra:member"] : [];
-
-  for (const rawItem of members) {
-    const parsed = parseBookScouterMember(rawItem, isbn);
-    if (parsed) return parsed;
-  }
-
-  return {
-    title: `Book (${isbn})`,
-    author: "Unknown Author",
-    image: "",
-    isbn10: isbn.length === 10 ? isbn : "",
-    isbn13: isbn.length === 13 ? isbn : isbn,
-    description: "",
-    rating: 0,
-    notes: "",
-  };
+  throw lastError || new Error("Unable to fetch book details.");
 }
 
 // ============================================================================
