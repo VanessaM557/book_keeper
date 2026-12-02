@@ -1,7 +1,8 @@
 /**
  * Book Keeper (Spinda's Bookshelf App)
  * Clean-slate IndexedDB storage, hardware-accelerated BarcodeDetector + ZXing fallback,
- * unified Title + ISBN Search, custom Capybara PNG illustrations, and PWA Service Worker registration.
+ * unified Title + ISBN Search, Book Detail screen (description, star rating, local notes),
+ * custom Capybara PNG illustrations, and PWA Service Worker registration.
  */
 
 // ============================================================================
@@ -92,6 +93,15 @@ const Artwork = {
   star(className) {
     return `<svg class="plaque-star ${className}" viewBox="0 0 24 24">
       <path d="M12 1 L15 9 L23 12 L15 15 L12 23 L9 15 L1 12 L9 9 Z" fill="#F6C84C" stroke="#2B211D" stroke-width="1.8" stroke-linejoin="round"/>
+    </svg>`;
+  },
+
+  ratingStar(filled) {
+    const fill = filled ? "#FFD23F" : "none";
+    const stroke = filled ? "#FFD23F" : "#D6B79E";
+    return `<svg viewBox="0 0 24 24" width="32" height="32" aria-hidden="true">
+      <path d="M12 2.2 L14.9 8.2 L21.5 9.1 L16.7 13.8 L17.9 20.4 L12 17.2 L6.1 20.4 L7.3 13.8 L2.5 9.1 L9.1 8.2 Z"
+        fill="${fill}" stroke="${stroke}" stroke-width="2" stroke-linejoin="round"/>
     </svg>`;
   },
 
@@ -211,6 +221,31 @@ function compressCoverFile(file, maxWidth = 360, quality = 0.78) {
   });
 }
 
+async function fetchBookDescription(isbn) {
+  const clean = normalizeIsbn(isbn);
+  if (!clean) return "";
+  try {
+    const res = await fetch(`https://openlibrary.org/isbn/${encodeURIComponent(clean)}.json`);
+    if (!res.ok) return "";
+    const edition = await res.json();
+    if (typeof edition.description === "string") return edition.description;
+    if (edition.description?.value) return edition.description.value;
+
+    const workKey = edition.works?.[0]?.key;
+    if (workKey) {
+      const workRes = await fetch(`https://openlibrary.org${workKey}.json`);
+      if (workRes.ok) {
+        const work = await workRes.json();
+        if (typeof work.description === "string") return work.description;
+        if (work.description?.value) return work.description.value;
+      }
+    }
+  } catch {
+    // Ignore network failures when offline
+  }
+  return "";
+}
+
 async function lookupBookByIsbn(rawIsbn) {
   const isbn = normalizeIsbn(rawIsbn);
   if (!isbn) throw new Error("Please enter a valid ISBN.");
@@ -227,6 +262,7 @@ async function lookupBookByIsbn(rawIsbn) {
       const payload = await res.json();
       const item = payload?.data?.[0] || payload?.books?.[0];
       if (item && (item.title || item.Title)) {
+        const description = item.description || (await fetchBookDescription(isbn));
         return {
           title: item.title || item.Title || "Untitled Book",
           author: Array.isArray(item.authors)
@@ -235,6 +271,9 @@ async function lookupBookByIsbn(rawIsbn) {
           image: cleanBookScouterImageUrl(item.image || item.imageUrl || ""),
           isbn10: isbn.length === 10 ? isbn : item.isbn10 || "",
           isbn13: isbn.length === 13 ? isbn : item.isbn13 || isbn,
+          description: description || "",
+          rating: 0,
+          notes: "",
         };
       }
     } catch {
@@ -249,12 +288,16 @@ async function lookupBookByIsbn(rawIsbn) {
     const olData = await olRes.json();
     const record = olData[`ISBN:${isbn}`];
     if (record) {
+      const description = await fetchBookDescription(isbn);
       return {
         title: record.title || "Untitled Book",
         author: record.authors?.map((a) => a.name).join(", ") || "Unknown Author",
         image: record.cover?.large || record.cover?.medium || `https://covers.openlibrary.org/b/isbn/${isbn}-L.jpg`,
         isbn10: isbn.length === 10 ? isbn : record.identifiers?.isbn_10?.[0] || "",
         isbn13: isbn.length === 13 ? isbn : record.identifiers?.isbn_13?.[0] || isbn,
+        description: description || "",
+        rating: 0,
+        notes: "",
       };
     }
   }
@@ -265,6 +308,9 @@ async function lookupBookByIsbn(rawIsbn) {
     image: "",
     isbn10: isbn.length === 10 ? isbn : "",
     isbn13: isbn.length === 13 ? isbn : isbn,
+    description: "",
+    rating: 0,
+    notes: "",
   };
 }
 
@@ -293,6 +339,9 @@ async function searchBooksByTitle(query) {
       image,
       isbn10,
       isbn13: isbn13 || isbn10,
+      description: "",
+      rating: 0,
+      notes: "",
     };
   });
 }
@@ -317,6 +366,8 @@ class BookKeeperApp {
       scanRafId: null,
       manualCoverDataUrl: "",
       activeBook: null,
+      detailShelfCategory: "",
+      detailBookIndex: -1,
       titleSearchHits: [],
     };
   }
@@ -336,6 +387,7 @@ class BookKeeperApp {
   async init() {
     const records = await this.repo.getAllShelves();
     this.#syncShelfMap(records);
+    this.#ensureBookDetailView();
     this.#mountStaticIllustrations();
     this.#bindEvents();
     this.renderAll();
@@ -349,6 +401,43 @@ class BookKeeperApp {
     if (!this.shelves.has(this.state.activeShelf)) {
       this.state.activeShelf = this.shelves.size > 0 ? [...this.shelves.keys()][0] : "";
     }
+  }
+
+  #ensureBookDetailView() {
+    if (document.getElementById("view-book-detail")) return;
+    const host = document.querySelector("main") || document.getElementById("view-shelf")?.parentElement;
+    if (!host) return;
+
+    const section = document.createElement("section");
+    section.id = "view-book-detail";
+    section.className = "screen-view";
+    section.innerHTML = `
+      <div class="book-detail-container">
+        <div id="detail-cover-slot" class="result-cover-box"></div>
+        <div class="book-detail-meta">
+          <h2 id="detail-book-title">Book Title</h2>
+          <p id="detail-book-author">Author: author</p>
+          <p id="detail-book-isbn">ISBN: </p>
+          <p id="detail-shelf-status">Currently in "" shelf</p>
+          <p id="detail-book-description" class="book-detail-description"></p>
+        </div>
+        <div id="detail-star-rating" class="star-rating-row" role="radiogroup" aria-label="Personal Rating"></div>
+        <div class="book-notes-section">
+          <label for="detail-book-notes" class="book-notes-label">Notes:</label>
+          <textarea
+            id="detail-book-notes"
+            class="book-notes-textarea"
+            rows="5"
+            placeholder="Write your thoughts, favorite quotes, or reading progress..."
+          ></textarea>
+          <div id="detail-save-indicator" class="detail-save-indicator">Saved locally</div>
+        </div>
+        <div class="book-detail-actions">
+          <button type="button" id="btn-detail-back-shelf" class="primary-pill-btn">return to shelf</button>
+        </div>
+      </div>
+    `;
+    host.appendChild(section);
   }
 
   #mountStaticIllustrations() {
@@ -411,6 +500,31 @@ class BookKeeperApp {
       this.state.shelfEditMode = !this.state.shelfEditMode;
       this.renderShelfDetail();
     });
+
+    // Book Detail Screen: Local Notes Auto-Save & Return to Shelf
+    const notesTextarea = document.getElementById("detail-book-notes");
+    if (notesTextarea) {
+      notesTextarea.addEventListener("input", () => {
+        const indicator = document.getElementById("detail-save-indicator");
+        if (indicator) indicator.textContent = "Saving...";
+        clearTimeout(this._notesSaveTimer);
+        this._notesSaveTimer = setTimeout(() => this.saveActiveBookDetails(), 350);
+      });
+    }
+
+    const backToShelfBtn = document.getElementById("btn-detail-back-shelf");
+    if (backToShelfBtn) {
+      backToShelfBtn.addEventListener("click", async () => {
+        clearTimeout(this._notesSaveTimer);
+        await this.saveActiveBookDetails();
+        if (this.state.detailShelfCategory && this.shelves.has(this.state.detailShelfCategory)) {
+          this.state.activeShelf = this.state.detailShelfCategory;
+          this.navigate("shelf");
+        } else {
+          this.navigate("library");
+        }
+      });
+    }
 
     // Master Search in Left Drawer
     const masterSearch = document.getElementById("master-search-input");
@@ -476,6 +590,9 @@ class BookKeeperApp {
         image: this.state.manualCoverDataUrl,
         isbn10: rawIsbn.length === 10 ? rawIsbn : "",
         isbn13: rawIsbn.length === 13 ? rawIsbn : rawIsbn,
+        description: "",
+        rating: 0,
+        notes: "",
       };
       e.target.reset();
       this.state.manualCoverDataUrl = "";
@@ -487,8 +604,7 @@ class BookKeeperApp {
     document.getElementById("btn-view-in-shelf").addEventListener("click", () => {
       const match = this.findBookLocation(this.state.activeBook);
       if (match) {
-        this.state.activeShelf = match.category;
-        this.navigate("shelf");
+        this.openShelfBookDetail(match.category, match.index);
       }
     });
 
@@ -593,6 +709,7 @@ class BookKeeperApp {
     if (screen === "library") this.renderLibrary();
     if (screen === "shelf") this.renderShelfDetail();
     if (screen === "result") this.renderResultScreen();
+    if (screen === "book-detail") this.renderBookDetailScreen();
 
     this.renderBottomNav();
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -630,11 +747,11 @@ class BookKeeperApp {
     }
     nav.classList.remove("is-hidden");
 
-    if (screen === "shelf") {
+    if (screen === "shelf" || screen === "book-detail") {
       nav.innerHTML = `
         <button type="button" class="bottom-nav-tab" data-nav="library">library</button>
         <button type="button" class="bottom-nav-tab" data-nav="scan">scan</button>
-        <button type="button" class="bottom-nav-tab is-active" data-nav="shelf">shelf</button>
+        <button type="button" class="bottom-nav-tab ${screen === "shelf" ? "is-active" : ""}" data-nav="shelf">shelf</button>
       `;
     } else {
       nav.innerHTML = `
@@ -645,8 +762,13 @@ class BookKeeperApp {
 
     nav.querySelectorAll("[data-nav]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        if (btn.dataset.nav === "shelf" && !this.shelves.has(activeShelf) && this.shelves.size > 0) {
-          this.state.activeShelf = [...this.shelves.keys()][0];
+        if (btn.dataset.nav === "shelf") {
+          const targetCat = this.state.detailShelfCategory || activeShelf;
+          if (this.shelves.has(targetCat)) {
+            this.state.activeShelf = targetCat;
+          } else if (this.shelves.size > 0) {
+            this.state.activeShelf = [...this.shelves.keys()][0];
+          }
         }
         this.navigate(btn.dataset.nav);
       });
@@ -796,10 +918,118 @@ class BookKeeperApp {
       tile.addEventListener("click", () => {
         if (this.state.shelfEditMode) return;
         const idx = Number(tile.dataset.bookIdx);
-        const book = shelf.books[idx];
-        if (book) this.openBookResult(book);
+        this.openShelfBookDetail(shelf.category, idx);
       });
     });
+  }
+
+  // --------------------------------------------------------------------------
+  // Shelf Book Detail Screen (Description, Star Rating, Local Notes)
+  // --------------------------------------------------------------------------
+  async openShelfBookDetail(category, index) {
+    const shelf = this.shelves.get(category);
+    if (!shelf || !shelf.books[index]) return;
+
+    this.state.detailShelfCategory = category;
+    this.state.detailBookIndex = index;
+    const book = shelf.books[index];
+
+    if (typeof book.rating !== "number") book.rating = 0;
+    if (typeof book.notes !== "string") book.notes = "";
+
+    this.navigate("book-detail");
+
+    // Lazily fetch & cache description locally if missing
+    if (!book.description && (book.isbn13 || book.isbn10)) {
+      const fetched = await fetchBookDescription(book.isbn13 || book.isbn10);
+      if (fetched) {
+        book.description = fetched;
+        await this.repo.saveShelf(shelf);
+        if (
+          this.state.screen === "book-detail" &&
+          this.state.detailShelfCategory === category &&
+          this.state.detailBookIndex === index
+        ) {
+          const descEl = document.getElementById("detail-book-description");
+          if (descEl) descEl.textContent = fetched;
+        }
+      }
+    }
+  }
+
+  renderBookDetailScreen() {
+    const shelf = this.shelves.get(this.state.detailShelfCategory);
+    const book = shelf?.books?.[this.state.detailBookIndex];
+    if (!book) return;
+
+    const fallbackCover = Artwork.blueBookFallback();
+    document.getElementById("detail-cover-slot").innerHTML = `
+      <img src="${this.#escapeAttr(book.image || fallbackCover)}" alt="${this.#escapeAttr(book.title)}" onerror="this.src='${fallbackCover}'" />
+    `;
+    document.getElementById("detail-book-title").textContent = book.title;
+    document.getElementById("detail-book-author").textContent = `Author: ${book.author || "author"}`;
+    document.getElementById("detail-book-isbn").textContent = `ISBN: ${book.isbn13 || book.isbn10 || "N/A"}`;
+    document.getElementById("detail-shelf-status").textContent = `Currently in "${this.state.detailShelfCategory}" shelf`;
+
+    const descEl = document.getElementById("detail-book-description");
+    descEl.textContent = book.description || "";
+    descEl.classList.toggle("is-hidden", !book.description);
+
+    const notesEl = document.getElementById("detail-book-notes");
+    notesEl.value = book.notes || "";
+
+    const indicator = document.getElementById("detail-save-indicator");
+    if (indicator) indicator.textContent = "Saved locally";
+
+    this.renderDetailStars(Number(book.rating) || 0);
+  }
+
+  renderDetailStars(rating) {
+    const row = document.getElementById("detail-star-rating");
+    if (!row) return;
+
+    row.innerHTML = [1, 2, 3, 4, 5]
+      .map(
+        (starVal) => `
+        <button
+          type="button"
+          class="star-btn"
+          data-star-val="${starVal}"
+          aria-label="Rate ${starVal} out of 5 stars"
+        >
+          ${Artwork.ratingStar(starVal <= rating)}
+        </button>
+      `
+      )
+      .join("");
+
+    row.querySelectorAll("[data-star-val]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const shelf = this.shelves.get(this.state.detailShelfCategory);
+        const book = shelf?.books?.[this.state.detailBookIndex];
+        if (!book) return;
+
+        const clicked = Number(btn.dataset.starVal);
+        book.rating = book.rating === clicked ? 0 : clicked;
+        this.renderDetailStars(book.rating);
+        await this.saveActiveBookDetails();
+      });
+    });
+  }
+
+  async saveActiveBookDetails() {
+    const shelf = this.shelves.get(this.state.detailShelfCategory);
+    const book = shelf?.books?.[this.state.detailBookIndex];
+    if (!shelf || !book) return;
+
+    const notesEl = document.getElementById("detail-book-notes");
+    if (notesEl) {
+      book.notes = notesEl.value;
+    }
+
+    await this.repo.saveShelf(shelf);
+    const indicator = document.getElementById("detail-save-indicator");
+    if (indicator) indicator.textContent = "Saved locally";
   }
 
   renderResultScreen() {
@@ -930,16 +1160,16 @@ class BookKeeperApp {
 
     const matches = [];
     for (const [category, shelf] of this.shelves.entries()) {
-      for (const book of shelf.books) {
+      shelf.books.forEach((book, index) => {
         if (
           book.title.toLowerCase().includes(q) ||
           book.author.toLowerCase().includes(q) ||
           book.isbn10.toLowerCase().includes(q) ||
           book.isbn13.toLowerCase().includes(q)
         ) {
-          matches.push({ category, book });
+          matches.push({ category, index, book });
         }
-      }
+      });
     }
 
     if (matches.length === 0) {
@@ -963,9 +1193,9 @@ class BookKeeperApp {
 
     container.querySelectorAll("[data-master-idx]").forEach((el) => {
       el.addEventListener("click", () => {
-        const { book } = matches[Number(el.dataset.masterIdx)];
+        const { category, index } = matches[Number(el.dataset.masterIdx)];
         this.closeDrawers();
-        this.openBookResult(book);
+        this.openShelfBookDetail(category, index);
       });
     });
   }
@@ -1253,7 +1483,12 @@ class BookKeeperApp {
       shelf = { category, books: [], updatedAt: Date.now() };
       this.shelves.set(category, shelf);
     }
-    shelf.books.push(book);
+    shelf.books.push({
+      ...book,
+      description: book.description || "",
+      rating: typeof book.rating === "number" ? book.rating : 0,
+      notes: typeof book.notes === "string" ? book.notes : "",
+    });
     await this.repo.saveShelf(shelf);
     this.state.activeShelf = category;
     this.renderDrawers();
@@ -1354,6 +1589,9 @@ class BookKeeperApp {
               image: String(rawBook.image || ""),
               isbn10: String(rawBook.isbn10 || ""),
               isbn13: String(rawBook.isbn13 || ""),
+              description: String(rawBook.description || ""),
+              rating: typeof rawBook.rating === "number" ? rawBook.rating : 0,
+              notes: String(rawBook.notes || ""),
             });
             seenKeys.add(key);
           }
