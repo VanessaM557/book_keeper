@@ -2,8 +2,8 @@
  * Book Keeper (Spinda's Bookshelf App)
  * Clean-slate IndexedDB storage, hardware-accelerated BarcodeDetector + ZXing fallback,
  * BookScouter v4 ISBN lookup, Book Detail screen (description, star rating, local notes, edit text & cover),
- * multi-shelf membership per book, custom Capybara & shelf prop PNG illustrations,
- * ~2-second launch splash, and PWA Service Worker.
+ * multi-shelf membership per book with shared ratings & notes across shelves,
+ * custom Capybara & shelf prop PNG illustrations, ~2-second launch splash, and PWA Service Worker.
  */
 
 // ============================================================================
@@ -426,7 +426,7 @@ class BookKeeperApp {
     const existingBtn = document.getElementById("btn-toggle-existing-shelves");
     if (!existingBtn) return;
 
-    existingBtn.textContent = "Choose shelves";
+    existingBtn.textContent = "Add to shelf / shelves";
 
     const picker = document.getElementById("existing-shelf-picker");
     if (!picker) return;
@@ -455,7 +455,7 @@ class BookKeeperApp {
       manageBtn.type = "button";
       manageBtn.id = "btn-manage-owned-shelves";
       manageBtn.className = "peach-large-btn";
-      manageBtn.textContent = "Add / Edit shelves";
+      manageBtn.textContent = "Add to shelf / shelves";
 
       const viewBtn = document.getElementById("btn-view-in-shelf");
       if (viewBtn && viewBtn.parentNode === ownedFlow) {
@@ -752,7 +752,7 @@ class BookKeeperApp {
       this.openBookResult(book);
     });
 
-    // Result Screen Actions (Multi-Shelf Aware)
+    // Result Screen Actions (Multi-Shelf Aware + Shared Rating & Notes)
     document.getElementById("btn-view-in-shelf").addEventListener("click", () => {
       const matches = this.findAllBookLocations(this.state.activeBook);
       if (matches.length === 0) return;
@@ -796,7 +796,7 @@ class BookKeeperApp {
 
       this.openConfirmModal(
         "Remove from Shelf",
-        `Remove "${bookTitle}" from "${target.category}"? (It will stay on your other shelves.)`,
+        `Remove "${bookTitle}" from "${target.category}"? (It will stay on your other shelves, keeping its rating and notes.)`,
         async () => {
           const shelf = this.shelves.get(target.category);
           shelf.books.splice(target.index, 1);
@@ -1265,12 +1265,13 @@ class BookKeeperApp {
     await this.#rememberShelf(category);
     this.state.detailShelfCategory = category;
     this.state.detailBookIndex = index;
-    this.state.detailEditCoverDataUrl = shelf.books[index].image || "";
     const book = shelf.books[index];
 
-    if (typeof book.rating !== "number") book.rating = 0;
-    if (typeof book.notes !== "string") book.notes = "";
+    const shared = this.#getSharedBookEngagement(book);
+    book.rating = shared.rating;
+    book.notes = shared.notes;
 
+    this.state.detailEditCoverDataUrl = book.image || "";
     this.toggleDetailEditForm(false);
     this.navigate("book-detail");
   }
@@ -1359,6 +1360,10 @@ class BookKeeperApp {
     const book = shelf?.books?.[this.state.detailBookIndex];
     if (!book) return;
 
+    const shared = this.#getSharedBookEngagement(book);
+    book.rating = shared.rating;
+    book.notes = shared.notes;
+
     const fallbackCover = Artwork.blueBookFallback();
     const coverUrl = cleanBookScouterImageUrl(book.image) || fallbackCover;
     document.getElementById("detail-cover-slot").innerHTML = `
@@ -1415,8 +1420,9 @@ class BookKeeperApp {
         if (!book) return;
 
         const clicked = Number(btn.dataset.starVal);
-        book.rating = book.rating === clicked ? 0 : clicked;
-        this.renderDetailStars(book.rating);
+        const nextRating = book.rating === clicked ? 0 : clicked;
+        book.rating = nextRating;
+        this.renderDetailStars(nextRating);
         await this.saveActiveBookDetails();
       });
     });
@@ -1428,11 +1434,24 @@ class BookKeeperApp {
     if (!shelf || !book) return;
 
     const notesEl = document.getElementById("detail-book-notes");
-    if (notesEl) {
-      book.notes = notesEl.value;
+    const nextNotes = notesEl ? notesEl.value : book.notes || "";
+    const nextRating = typeof book.rating === "number" ? book.rating : 0;
+
+    book.notes = nextNotes;
+    book.rating = nextRating;
+
+    const changedShelves = this.#syncEngagementAcrossShelves(book, nextRating, nextNotes);
+    if (!changedShelves.includes(shelf)) {
+      changedShelves.push(shelf);
     }
 
-    await this.repo.saveShelf(shelf);
+    await Promise.all(
+      changedShelves.map((s) => {
+        s.updatedAt = Date.now();
+        return this.repo.saveShelf(s);
+      })
+    );
+
     const indicator = document.getElementById("detail-save-indicator");
     if (indicator) indicator.textContent = "Saved locally";
   }
@@ -1502,7 +1521,7 @@ class BookKeeperApp {
       this.findAllBookLocations(this.state.activeBook).map((m) => m.category)
     );
 
-    titleEl.textContent = "Shelves for this Book";
+    titleEl.textContent = "Add to shelf / shelves";
     msgEl.textContent = `Check every shelf where "${this.state.activeBook.title}" belongs:`;
     msgEl.classList.remove("is-hidden");
     inputEl.classList.add("is-hidden");
@@ -1928,7 +1947,7 @@ class BookKeeperApp {
   }
 
   // --------------------------------------------------------------------------
-  // Shelf & Book Mutations (Multi-Shelf Aware, Deduplicated per Shelf)
+  // Shelf & Book Mutations (Multi-Shelf Aware + Shared Rating & Notes)
   // --------------------------------------------------------------------------
   #bookMatchesItem(book, item) {
     if (!book || !item) return false;
@@ -1944,6 +1963,43 @@ class BookKeeperApp {
       String(item.title || "").trim().toLowerCase() === String(book.title || "").trim().toLowerCase() &&
       String(item.author || "").trim().toLowerCase() === String(book.author || "").trim().toLowerCase()
     );
+  }
+
+  #getSharedBookEngagement(book) {
+    let rating = typeof book?.rating === "number" ? book.rating : 0;
+    let notes = typeof book?.notes === "string" ? book.notes : "";
+
+    for (const shelf of this.shelves.values()) {
+      for (const item of shelf.books || []) {
+        if (!this.#bookMatchesItem(book, item)) continue;
+        if (typeof item.rating === "number" && item.rating > 0) {
+          rating = item.rating;
+        }
+        if (typeof item.notes === "string" && item.notes.trim().length > 0) {
+          notes = item.notes;
+        }
+      }
+    }
+
+    return { rating, notes };
+  }
+
+  #syncEngagementAcrossShelves(book, rating, notes) {
+    const updatedShelves = [];
+    for (const shelf of this.shelves.values()) {
+      let shelfTouched = false;
+      for (const item of shelf.books || []) {
+        if (this.#bookMatchesItem(book, item)) {
+          item.rating = rating;
+          item.notes = notes;
+          shelfTouched = true;
+        }
+      }
+      if (shelfTouched) {
+        updatedShelves.push(shelf);
+      }
+    }
+    return updatedShelves;
   }
 
   findBookInShelf(category, book) {
@@ -1971,12 +2027,13 @@ class BookKeeperApp {
   }
 
   #cloneBookRecord(book) {
+    const shared = this.#getSharedBookEngagement(book);
     return {
       ...book,
       image: cleanBookScouterImageUrl(book.image || ""),
       description: stripHtmlToText(book.description || ""),
-      rating: typeof book.rating === "number" ? book.rating : 0,
-      notes: typeof book.notes === "string" ? book.notes : "",
+      rating: shared.rating || (typeof book.rating === "number" ? book.rating : 0),
+      notes: shared.notes || (typeof book.notes === "string" ? book.notes : ""),
     };
   }
 
@@ -2012,7 +2069,6 @@ class BookKeeperApp {
     const targetSet = new Set(targetCategories);
     const modifiedShelves = [];
     const addedTo = [];
-    const removedFrom = [];
 
     for (const [category, shelf] of this.shelves.entries()) {
       const existingIdx = shelf.books.findIndex((item) => this.#bookMatchesItem(book, item));
@@ -2027,7 +2083,6 @@ class BookKeeperApp {
         shelf.books.splice(existingIdx, 1);
         shelf.updatedAt = Date.now();
         modifiedShelves.push(shelf);
-        removedFrom.push(category);
       }
     }
 
@@ -2046,7 +2101,7 @@ class BookKeeperApp {
     const summary =
       addedTo.length > 0
         ? `"${book.title}" is now on: ${addedTo.map((c) => `"${c}"`).join(", ")}.`
-        : `"${book.title}" is already on your selected shelf${targetSet.size === 1 ? "" : "ves"}.`;
+        : `"${book.title}" is already on your selected shelf / shelves.`;
 
     this.openAlertModal("Shelves Updated!", summary, () => {
       this.navigate("scan");
