@@ -1,7 +1,7 @@
 /**
  * Book Keeper (Spinda's Bookshelf App)
  * Clean-slate IndexedDB storage, hardware-accelerated BarcodeDetector + ZXing fallback,
- * unified Title + ISBN Search, Book Detail screen (description, star rating, local notes, edit text & cover),
+ * BookScouter v4 ISBN lookup, Book Detail screen (description, star rating, local notes, edit text & cover),
  * custom Capybara & shelf prop PNG illustrations, ~2-second launch splash, and PWA Service Worker.
  */
 
@@ -14,6 +14,7 @@ const STORE_SHELVES = "shelves";
 const STORE_PREFS = "prefs";
 const PREFS_KEY = "book_keeper_prefs_v2";
 const SPLASH_DURATION_MS = 2000;
+const BOOKSCOUTER_SEARCH_URL = "https://api.bookscouter.com/v4/search/new";
 
 const DEFAULT_PREFS = {
   defaultShelf: "",
@@ -192,7 +193,7 @@ const Artwork = {
 };
 
 // ============================================================================
-// 4. IMAGE, ISBN & TITLE SEARCH UTILITIES
+// 4. IMAGE & BOOKSCOUTER ISBN UTILITIES
 // ============================================================================
 function normalizeIsbn(raw) {
   return String(raw || "").replace(/[^0-9Xx]/g, "").toUpperCase();
@@ -203,9 +204,19 @@ function isLikelyIsbn(raw) {
   return /^(97[89])?\d{9}[\dX]$/.test(cleaned);
 }
 
-function cleanBookScouterImageUrl(url) {
-  if (!url) return "";
-  return url.replace("._SL75_", "");
+function cleanBookScouterImageUrl(rawUrl) {
+  if (!rawUrl) return "";
+  return String(rawUrl)
+    .replace(/\._[A-Z]{2}\d+_/g, "")
+    .trim();
+}
+
+function stripHtmlToText(html = "") {
+  return String(html)
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 function compressCoverFile(file, maxWidth = 480, quality = 0.8) {
@@ -230,85 +241,55 @@ function compressCoverFile(file, maxWidth = 480, quality = 0.8) {
   });
 }
 
-async function fetchBookDescription(isbn) {
-  const clean = normalizeIsbn(isbn);
-  if (!clean) return "";
-  try {
-    const res = await fetch(`https://openlibrary.org/isbn/${encodeURIComponent(clean)}.json`);
-    if (!res.ok) return "";
-    const edition = await res.json();
-    if (typeof edition.description === "string") return edition.description;
-    if (edition.description?.value) return edition.description.value;
+function parseBookScouterMember(item, requestedIsbn) {
+  if (!item || typeof item !== "object") return null;
 
-    const workKey = edition.works?.[0]?.key;
-    if (workKey) {
-      const workRes = await fetch(`https://openlibrary.org${workKey}.json`);
-      if (workRes.ok) {
-        const work = await workRes.json();
-        if (typeof work.description === "string") return work.description;
-        if (work.description?.value) return work.description.value;
-      }
-    }
-  } catch {
-    // Ignore network failures when offline
+  const cleanRequested = normalizeIsbn(requestedIsbn);
+  const isbn10 = normalizeIsbn(item.isbn10);
+  const isbn13 = normalizeIsbn(item.isbn13);
+
+  // Strict ISBN match: only accept items whose ISBN-10 or ISBN-13 matches the query
+  if (cleanRequested && isbn10 !== cleanRequested && isbn13 !== cleanRequested) {
+    return null;
   }
-  return "";
+
+  const authorList =
+    Array.isArray(item.author) && item.author.length > 0
+      ? item.author
+      : Array.isArray(item.authors)
+        ? item.authors.map((a) => a?.name).filter(Boolean)
+        : [];
+
+  return {
+    title: String(item.title || "").trim() || `Book (${cleanRequested || isbn13 || isbn10})`,
+    author: authorList.length > 0 ? authorList.join(", ") : "Unknown Author",
+    image: cleanBookScouterImageUrl(item.image || ""),
+    isbn10,
+    isbn13,
+    description: stripHtmlToText(item.description || ""),
+    rating: 0,
+    notes: "",
+  };
 }
 
 async function lookupBookByIsbn(rawIsbn) {
   const isbn = normalizeIsbn(rawIsbn);
-  if (!isbn) throw new Error("Please enter a valid ISBN.");
-
-  const endpoints = [
-    `/api/isbn/${encodeURIComponent(isbn)}`,
-    `https://api.bookscouter.com/v4/search/new?term=${encodeURIComponent(isbn)}&itemsPerPage=10&page=1`,
-  ];
-
-  for (const endpoint of endpoints) {
-    try {
-      const res = await fetch(endpoint);
-      if (!res.ok) continue;
-      const payload = await res.json();
-      const item = payload?.data?.[0] || payload?.books?.[0];
-      if (item && (item.title || item.Title)) {
-        const description = item.description || (await fetchBookDescription(isbn));
-        return {
-          title: item.title || item.Title || "Untitled Book",
-          author: Array.isArray(item.authors)
-            ? item.authors.join(", ")
-            : item.author || item.Author || "Unknown Author",
-          image: cleanBookScouterImageUrl(item.image || item.imageUrl || ""),
-          isbn10: isbn.length === 10 ? isbn : item.isbn10 || "",
-          isbn13: isbn.length === 13 ? isbn : item.isbn13 || isbn,
-          description: description || "",
-          rating: 0,
-          notes: "",
-        };
-      }
-    } catch {
-      // Fall through to OpenLibrary
-    }
+  if (!isLikelyIsbn(isbn)) {
+    throw new Error("Please enter a valid ISBN-10 or ISBN-13.");
   }
 
-  const olRes = await fetch(
-    `https://openlibrary.org/api/books?bibkeys=ISBN:${encodeURIComponent(isbn)}&format=json&jscmd=data`
-  );
-  if (olRes.ok) {
-    const olData = await olRes.json();
-    const record = olData[`ISBN:${isbn}`];
-    if (record) {
-      const description = await fetchBookDescription(isbn);
-      return {
-        title: record.title || "Untitled Book",
-        author: record.authors?.map((a) => a.name).join(", ") || "Unknown Author",
-        image: record.cover?.large || record.cover?.medium || `https://covers.openlibrary.org/b/isbn/${isbn}-L.jpg`,
-        isbn10: isbn.length === 10 ? isbn : record.identifiers?.isbn_10?.[0] || "",
-        isbn13: isbn.length === 13 ? isbn : record.identifiers?.isbn_13?.[0] || isbn,
-        description: description || "",
-        rating: 0,
-        notes: "",
-      };
-    }
+  const url = `${BOOKSCOUTER_SEARCH_URL}?term=${encodeURIComponent(isbn)}&itemsPerPage=10&page=1`;
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(`BookScouter lookup failed (${res.status}).`);
+  }
+
+  const payload = await res.json();
+  const members = Array.isArray(payload?.["hydra:member"]) ? payload["hydra:member"] : [];
+
+  for (const rawItem of members) {
+    const parsed = parseBookScouterMember(rawItem, isbn);
+    if (parsed) return parsed;
   }
 
   return {
@@ -321,38 +302,6 @@ async function lookupBookByIsbn(rawIsbn) {
     rating: 0,
     notes: "",
   };
-}
-
-async function searchBooksByTitle(query) {
-  const trimmed = String(query || "").trim();
-  if (!trimmed) return [];
-
-  const url = `https://openlibrary.org/search.json?q=${encodeURIComponent(trimmed)}&limit=8&fields=title,author_name,isbn,cover_i`;
-  const res = await fetch(url);
-  if (!res.ok) return [];
-  const data = await res.json();
-
-  return (data.docs || []).map((doc) => {
-    const isbns = Array.isArray(doc.isbn) ? doc.isbn : [];
-    const isbn13 = isbns.find((code) => code.length === 13) || "";
-    const isbn10 = isbns.find((code) => code.length === 10) || "";
-    const image = doc.cover_i
-      ? `https://covers.openlibrary.org/b/id/${doc.cover_i}-M.jpg`
-      : isbn13 || isbn10
-        ? `https://covers.openlibrary.org/b/isbn/${isbn13 || isbn10}-M.jpg`
-        : "";
-
-    return {
-      title: doc.title || "Untitled Book",
-      author: Array.isArray(doc.author_name) ? doc.author_name.slice(0, 2).join(", ") : "Unknown Author",
-      image,
-      isbn10,
-      isbn13: isbn13 || isbn10,
-      description: "",
-      rating: 0,
-      notes: "",
-    };
-  });
 }
 
 // ============================================================================
@@ -378,7 +327,6 @@ class BookKeeperApp {
       activeBook: null,
       detailShelfCategory: "",
       detailBookIndex: -1,
-      titleSearchHits: [],
     };
   }
 
@@ -520,6 +468,9 @@ class BookKeeperApp {
               <button type="button" id="btn-detail-camera" class="outline-pill-btn">Use Camera</button>
               <button type="button" id="btn-detail-gallery" class="outline-pill-btn">Choose from Gallery</button>
             </div>
+            <div id="detail-edit-preview-box" class="manual-preview is-hidden">
+              <img id="detail-edit-preview-img" alt="Edited book cover preview" />
+            </div>
             <input type="file" id="detail-cover-camera" accept="image/*" capture="environment" hidden />
             <input type="file" id="detail-cover-gallery" accept="image/*" hidden />
 
@@ -637,8 +588,14 @@ class BookKeeperApp {
       e.target.value = "";
       if (!file) return;
       this.state.detailEditCoverDataUrl = await compressCoverFile(file);
-      const coverSlot = document.getElementById("detail-cover-slot");
       const fallbackCover = Artwork.blueBookFallback();
+      const previewBox = document.getElementById("detail-edit-preview-box");
+      const previewImg = document.getElementById("detail-edit-preview-img");
+      if (previewImg && previewBox) {
+        previewImg.src = this.state.detailEditCoverDataUrl;
+        previewBox.classList.remove("is-hidden");
+      }
+      const coverSlot = document.getElementById("detail-cover-slot");
       if (coverSlot) {
         coverSlot.innerHTML = `<img src="${this.#escapeAttr(this.state.detailEditCoverDataUrl)}" alt="Updated cover" onerror="this.src='${fallbackCover}'" />`;
       }
@@ -694,7 +651,7 @@ class BookKeeperApp {
     // CapyScanner Camera Toggle
     document.getElementById("btn-toggle-camera").addEventListener("click", () => this.toggleCamera());
 
-    // Unified Title & ISBN Search (x button visible by default)
+    // ISBN Lookup (x button visible by default)
     const lookupInput = document.getElementById("book-lookup-input");
     const clearLookupBtn = document.getElementById("btn-clear-lookup");
     clearLookupBtn.classList.remove("is-hidden");
@@ -1112,36 +1069,21 @@ class BookKeeperApp {
 
     this.toggleDetailEditForm(false);
     this.navigate("book-detail");
-
-    if (!book.description && (book.isbn13 || book.isbn10)) {
-      const fetched = await fetchBookDescription(book.isbn13 || book.isbn10);
-      if (fetched) {
-        book.description = fetched;
-        await this.repo.saveShelf(shelf);
-        if (
-          this.state.screen === "book-detail" &&
-          this.state.detailShelfCategory === category &&
-          this.state.detailBookIndex === index
-        ) {
-          const descEl = document.getElementById("detail-book-description");
-          if (descEl) {
-            descEl.textContent = fetched;
-            descEl.classList.remove("is-hidden");
-          }
-        }
-      }
-    }
   }
 
   toggleDetailEditForm(show) {
     const form = document.getElementById("detail-edit-form");
     const toggleBtn = document.getElementById("btn-toggle-detail-edit");
+    const previewBox = document.getElementById("detail-edit-preview-box");
     const shelf = this.shelves.get(this.state.detailShelfCategory);
     const book = shelf?.books?.[this.state.detailBookIndex];
     if (!form || !toggleBtn) return;
 
     form.classList.toggle("is-hidden", !show);
     toggleBtn.classList.toggle("is-hidden", show);
+    if (previewBox && !show) {
+      previewBox.classList.add("is-hidden");
+    }
 
     if (show && book) {
       document.getElementById("detail-edit-title").value = book.title || "";
@@ -1181,7 +1123,7 @@ class BookKeeperApp {
     book.author = newAuthor;
     book.isbn10 = cleanIsbn.length === 10 ? cleanIsbn : cleanIsbn ? book.isbn10 : "";
     book.isbn13 = cleanIsbn.length === 13 ? cleanIsbn : cleanIsbn;
-    book.image = this.state.detailEditCoverDataUrl;
+    book.image = cleanBookScouterImageUrl(this.state.detailEditCoverDataUrl);
 
     if (targetCat !== currentCat && this.shelves.has(targetCat)) {
       const targetShelf = this.shelves.get(targetCat);
@@ -1207,8 +1149,9 @@ class BookKeeperApp {
     if (!book) return;
 
     const fallbackCover = Artwork.blueBookFallback();
+    const coverUrl = cleanBookScouterImageUrl(book.image) || fallbackCover;
     document.getElementById("detail-cover-slot").innerHTML = `
-      <img src="${this.#escapeAttr(book.image || fallbackCover)}" alt="${this.#escapeAttr(book.title)}" onerror="this.src='${fallbackCover}'" />
+      <img src="${this.#escapeAttr(coverUrl)}" alt="${this.#escapeAttr(book.title)}" onerror="this.src='${fallbackCover}'" />
     `;
     document.getElementById("detail-book-title").textContent = book.title;
     document.getElementById("detail-book-author").textContent = `Author: ${book.author || "author"}`;
@@ -1216,8 +1159,9 @@ class BookKeeperApp {
     document.getElementById("detail-shelf-status").textContent = `Currently in "${this.state.detailShelfCategory}" shelf`;
 
     const descEl = document.getElementById("detail-book-description");
-    descEl.textContent = book.description || "";
-    descEl.classList.toggle("is-hidden", !book.description);
+    const cleanDesc = stripHtmlToText(book.description || "");
+    descEl.textContent = cleanDesc;
+    descEl.classList.toggle("is-hidden", !cleanDesc);
 
     const notesEl = document.getElementById("detail-book-notes");
     notesEl.value = book.notes || "";
@@ -1281,8 +1225,9 @@ class BookKeeperApp {
     if (!book) return;
 
     const fallbackCover = Artwork.blueBookFallback();
+    const coverUrl = cleanBookScouterImageUrl(book.image) || fallbackCover;
     document.getElementById("result-cover-slot").innerHTML = `
-      <img src="${this.#escapeAttr(book.image || fallbackCover)}" alt="${this.#escapeAttr(book.title)}" onerror="this.src='${fallbackCover}'" />
+      <img src="${this.#escapeAttr(coverUrl)}" alt="${this.#escapeAttr(book.title)}" onerror="this.src='${fallbackCover}'" />
     `;
     document.getElementById("result-book-title").textContent = book.title;
     document.getElementById("result-book-author").textContent = `Author: ${book.author || "author"}`;
@@ -1554,7 +1499,7 @@ class BookKeeperApp {
 
       // 2. Fallback to ZXing for browsers without native BarcodeDetector
       if (!window.ZXing?.BrowserMultiFormatReader) {
-        this.showToast("Barcode scanner unavailable. Use Title/ISBN search below.");
+        this.showToast("Barcode scanner unavailable. Enter ISBN below.");
         this.stopCamera();
         return;
       }
@@ -1645,59 +1590,32 @@ class BookKeeperApp {
   }
 
   // --------------------------------------------------------------------------
-  // Unified Title & ISBN Lookup Handler (ISBN Strictly Matched by ISBN)
+  // BookScouter ISBN Lookup Handler (ISBN Strictly Matched by ISBN)
   // --------------------------------------------------------------------------
   async handleBookLookup(rawQuery) {
     const query = String(rawQuery || "").trim();
     if (!query) {
-      this.showToast("Enter a book title or ISBN.");
+      this.showToast("Enter a valid ISBN-10 or ISBN-13.");
       return;
     }
 
     const resultsBox = document.getElementById("title-search-results");
+    resultsBox?.classList.add("is-hidden");
 
-    if (isLikelyIsbn(query)) {
-      const cleanIsbn = normalizeIsbn(query);
-      resultsBox.classList.add("is-hidden");
-      this.showToast(`Looking up ISBN ${cleanIsbn}...`);
+    if (!isLikelyIsbn(query)) {
+      this.showToast("Please enter a valid ISBN-10 or ISBN-13.");
+      return;
+    }
+
+    const cleanIsbn = normalizeIsbn(query);
+    this.showToast(`Looking up ISBN ${cleanIsbn}...`);
+
+    try {
       const book = await lookupBookByIsbn(cleanIsbn);
       this.openBookResult(book);
-      return;
+    } catch (err) {
+      this.showToast(err?.message || "ISBN lookup failed.");
     }
-
-    this.showToast(`Searching "${query}"...`);
-    resultsBox.classList.remove("is-hidden");
-    resultsBox.innerHTML = `<div class="title-result-row"><div class="title-result-name">Searching books...</div></div>`;
-
-    const hits = await searchBooksByTitle(query);
-    this.state.titleSearchHits = hits;
-
-    if (hits.length === 0) {
-      resultsBox.innerHTML = `<div class="title-result-row"><div class="title-result-name">No books found for "${this.#escapeHtml(query)}".</div></div>`;
-      return;
-    }
-
-    const fallback = Artwork.blueBookFallback();
-    resultsBox.innerHTML = hits
-      .map(
-        (b, idx) => `
-        <button type="button" class="title-result-row" data-hit-idx="${idx}">
-          <img class="title-result-thumb" src="${this.#escapeAttr(b.image || fallback)}" alt="" onerror="this.src='${fallback}'" />
-          <div class="title-result-info">
-            <div class="title-result-name">${this.#escapeHtml(b.title)}</div>
-            <div class="title-result-sub">${this.#escapeHtml(b.author)}${b.isbn13 ? ` • ISBN ${this.#escapeHtml(b.isbn13)}` : ""}</div>
-          </div>
-        </button>
-      `
-      )
-      .join("");
-
-    resultsBox.querySelectorAll("[data-hit-idx]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const chosen = this.state.titleSearchHits[Number(btn.dataset.hitIdx)];
-        if (chosen) this.openBookResult(chosen);
-      });
-    });
   }
 
   // --------------------------------------------------------------------------
@@ -1736,7 +1654,8 @@ class BookKeeperApp {
     }
     shelf.books.push({
       ...book,
-      description: book.description || "",
+      image: cleanBookScouterImageUrl(book.image || ""),
+      description: stripHtmlToText(book.description || ""),
       rating: typeof book.rating === "number" ? book.rating : 0,
       notes: typeof book.notes === "string" ? book.notes : "",
     });
@@ -1841,10 +1760,10 @@ class BookKeeperApp {
             existing.books.push({
               title: String(rawBook.title),
               author: String(rawBook.author || "Unknown Author"),
-              image: String(rawBook.image || ""),
-              isbn10: String(rawBook.isbn10 || ""),
-              isbn13: String(rawBook.isbn13 || ""),
-              description: String(rawBook.description || ""),
+              image: cleanBookScouterImageUrl(String(rawBook.image || "")),
+              isbn10: normalizeIsbn(rawBook.isbn10 || ""),
+              isbn13: normalizeIsbn(rawBook.isbn13 || ""),
+              description: stripHtmlToText(String(rawBook.description || "")),
               rating: typeof rawBook.rating === "number" ? rawBook.rating : 0,
               notes: String(rawBook.notes || ""),
             });
