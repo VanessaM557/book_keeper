@@ -101,8 +101,8 @@ class ShelfRepository {
     return new Promise((resolve) => {
       const tx = db.transaction(STORE_PREFS, "readwrite");
       tx.objectStore(STORE_PREFS).put({ id: "user_prefs", value: { ...prefs } });
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
+      req.onsuccess = () => resolve();
+      req.onerror = () => resolve();
     });
   }
 
@@ -334,6 +334,7 @@ class BookKeeperApp {
       detailShelfCategory: "",
       detailBookIndex: -1,
       checklistSearch: "",
+      settingsSection: null, // null = 3-option menu; "shelves" | "prefs" | "data"
     };
   }
 
@@ -423,6 +424,7 @@ class BookKeeperApp {
     this.#ensureBookDetailView();
     this.#ensurePhotoCaptureInputs();
     this.#ensureMultiShelfResultUi();
+    this.#ensureSettingsThreeMenuUi();
     this.#mountStaticIllustrations();
     this.#bindEvents();
     this.renderAll();
@@ -436,6 +438,119 @@ class BookKeeperApp {
     if (!this.shelves.has(this.state.activeShelf)) {
       this.state.activeShelf = this.#getPreferredShelf();
     }
+  }
+
+  #ensureSettingsThreeMenuUi() {
+    const rightDrawerBody = document.querySelector("#right-drawer .drawer-body");
+    if (!rightDrawerBody) return;
+
+    if (!document.getElementById("settings-three-menu")) {
+      const menuEl = document.createElement("div");
+      menuEl.id = "settings-three-menu";
+      menuEl.className = "drawer-section";
+      menuEl.style.gap = "10px";
+      menuEl.innerHTML = `
+        <button type="button" id="btn-settings-opt-shelves" class="outline-pill-btn full-width" style="height:44px;border-radius:12px;">
+          Manage Shelves
+        </button>
+        <button type="button" id="btn-settings-opt-prefs" class="outline-pill-btn full-width" style="height:44px;border-radius:12px;">
+          Scanner &amp; App Preferences
+        </button>
+        <button type="button" id="btn-settings-opt-data" class="outline-pill-btn full-width" style="height:44px;border-radius:12px;">
+          Import/Export &amp; Data Clearing
+        </button>
+      `;
+
+      const subPanelEl = document.createElement("div");
+      subPanelEl.id = "settings-subpanel";
+      subPanelEl.className = "drawer-section is-hidden";
+      subPanelEl.innerHTML = `
+        <button type="button" id="btn-settings-back" class="outline-pill-btn" style="align-self:flex-start;margin-bottom:4px;">
+          &larr; Settings Menu
+        </button>
+        <div id="settings-subpanel-content" class="drawer-section"></div>
+      `;
+
+      const existingSections = [...rightDrawerBody.querySelectorAll(":scope > .drawer-section")];
+      const versionEl = rightDrawerBody.querySelector(".version-note");
+
+      const shelvesPanel = document.createElement("div");
+      shelvesPanel.id = "settings-panel-shelves";
+      shelvesPanel.className = "drawer-section";
+
+      const prefsPanel = document.createElement("div");
+      prefsPanel.id = "settings-panel-prefs";
+      prefsPanel.className = "drawer-section";
+
+      const dataPanel = document.createElement("div");
+      dataPanel.id = "settings-panel-data";
+      dataPanel.className = "drawer-section";
+
+      for (const sec of existingSections) {
+        const labelText = (sec.querySelector(".drawer-label")?.textContent || "").toLowerCase();
+        const hasNewShelfBtn = Boolean(sec.querySelector("#btn-settings-new-shelf"));
+        const hasClearBtn = Boolean(sec.querySelector("#btn-clear-all-data"));
+        const hasExportBtn = Boolean(sec.querySelector("#btn-export-full"));
+        const hasDefaultShelf = Boolean(sec.querySelector("#pref-default-shelf"));
+
+        if (hasClearBtn) {
+          dataPanel.appendChild(sec);
+        } else if (hasExportBtn) {
+          dataPanel.prepend(sec);
+        } else if (hasNewShelfBtn || labelText.includes("manage shelves")) {
+          shelvesPanel.appendChild(sec);
+        } else if (hasDefaultShelf || labelText.includes("scanner") || labelText.includes("preference")) {
+          prefsPanel.appendChild(sec);
+        }
+      }
+
+      const subContent = subPanelEl.querySelector("#settings-subpanel-content");
+      subContent.append(shelvesPanel, prefsPanel, dataPanel);
+
+      rightDrawerBody.insertBefore(menuEl, versionEl || null);
+      rightDrawerBody.insertBefore(subPanelEl, versionEl || null);
+
+      document.getElementById("btn-settings-opt-shelves")?.addEventListener("click", () => {
+        this.state.settingsSection = "shelves";
+        this.renderSettingsThreeMenu();
+      });
+      document.getElementById("btn-settings-opt-prefs")?.addEventListener("click", () => {
+        this.state.settingsSection = "prefs";
+        this.renderSettingsThreeMenu();
+      });
+      document.getElementById("btn-settings-opt-data")?.addEventListener("click", () => {
+        this.state.settingsSection = "data";
+        this.renderSettingsThreeMenu();
+      });
+      document.getElementById("btn-settings-back")?.addEventListener("click", () => {
+        this.state.settingsSection = null;
+        this.renderSettingsThreeMenu();
+      });
+    }
+  }
+
+  renderSettingsThreeMenu() {
+    this.#ensureSettingsThreeMenuUi();
+    const menuEl = document.getElementById("settings-three-menu");
+    const subPanelEl = document.getElementById("settings-subpanel");
+    const shelvesPanel = document.getElementById("settings-panel-shelves");
+    const prefsPanel = document.getElementById("settings-panel-prefs");
+    const dataPanel = document.getElementById("settings-panel-data");
+
+    if (!menuEl || !subPanelEl) return;
+
+    const section = this.state.settingsSection;
+    if (!section) {
+      menuEl.classList.remove("is-hidden");
+      subPanelEl.classList.add("is-hidden");
+      return;
+    }
+
+    menuEl.classList.add("is-hidden");
+    subPanelEl.classList.remove("is-hidden");
+    shelvesPanel?.classList.toggle("is-hidden", section !== "shelves");
+    prefsPanel?.classList.toggle("is-hidden", section !== "prefs");
+    dataPanel?.classList.toggle("is-hidden", section !== "data");
   }
 
   #ensurePhotoCaptureInputs() {
@@ -1023,6 +1138,9 @@ class BookKeeperApp {
   }
 
   openDrawer(side) {
+    if (side === "right") {
+      this.state.settingsSection = null;
+    }
     this.renderDrawers();
     document.getElementById("drawer-backdrop").classList.remove("is-hidden");
     document.getElementById(`${side}-drawer`).classList.add("is-open");
@@ -1852,6 +1970,8 @@ class BookKeeperApp {
         );
       });
     });
+
+    this.renderSettingsThreeMenu();
   }
 
   renderMasterSearch(query) {
