@@ -162,7 +162,7 @@ const Artwork = {
   },
 
   coolCapybara() {
-    return `<img src="./coolCapy.png" alt="Cool Capybara saying cool find!" class="capy-art capy-cool" style="width:auto;max-width:190px;max-height:155px;height:auto;object-fit:contain;display:block;margin:4px auto;" />`;
+    return `<img src="./coolCapy.png" alt="Cool Capybara saying cool find!" class="capy-art capy-cool" style="width:auto;max-width:240px;max-height:215px;height:auto;object-fit:contain;display:block;margin:4px auto;" />`;
   },
 
   blueBookFallback() {
@@ -399,6 +399,20 @@ class BookKeeperApp {
     return this.#getPreferredShelf();
   }
 
+  #getOrderedChecklistCategories(ownedSet = new Set()) {
+    const recentShelf = this.#getMostRecentShelf();
+    const categories = [...this.shelves.keys()];
+    return categories.sort((a, b) => {
+      if (a === recentShelf && b !== recentShelf) return -1;
+      if (b === recentShelf && a !== recentShelf) return 1;
+      const aOwned = ownedSet.has(a);
+      const bOwned = ownedSet.has(b);
+      if (aOwned && !bOwned) return -1;
+      if (bOwned && !aOwned) return 1;
+      return 0;
+    });
+  }
+
   async init() {
     const [records, loadedPrefs] = await Promise.all([
       this.repo.getAllShelves(),
@@ -608,8 +622,9 @@ class BookKeeperApp {
 
     const matchingCats = new Set(this.findAllBookLocations(book).map((m) => m.category));
     matchingCats.add(this.state.detailShelfCategory);
+    const orderedCats = this.#getOrderedChecklistCategories(matchingCats);
 
-    picker.innerHTML = [...this.shelves.keys()]
+    picker.innerHTML = orderedCats
       .map(
         (cat) => `
         <label class="multi-shelf-option">
@@ -634,8 +649,8 @@ class BookKeeperApp {
 
     const coolSlot = document.getElementById("capy-cool-slot");
     if (coolSlot) {
-      coolSlot.style.minHeight = "145px";
-      coolSlot.style.padding = "6px 0";
+      coolSlot.style.minHeight = "205px";
+      coolSlot.style.padding = "10px 0 6px";
       coolSlot.innerHTML = Artwork.coolCapybara();
     }
 
@@ -1590,8 +1605,7 @@ class BookKeeperApp {
     const checklist = document.getElementById("multi-shelf-checklist");
     if (!checklist) return;
 
-    const categories = [...this.shelves.keys()];
-    if (categories.length === 0) {
+    if (this.shelves.size === 0) {
       checklist.innerHTML = `<div class="multi-shelf-empty">No shelves created yet.</div>`;
       return;
     }
@@ -1599,6 +1613,7 @@ class BookKeeperApp {
     const currentMatches = this.findAllBookLocations(this.state.activeBook);
     const ownedSet = new Set(currentMatches.map((m) => m.category));
     const recentShelf = this.#getMostRecentShelf();
+    const categories = this.#getOrderedChecklistCategories(ownedSet);
 
     let selectedSet;
     if (selectedOverride instanceof Set) {
@@ -1615,9 +1630,9 @@ class BookKeeperApp {
       .map((cat) => {
         const isChecked = selectedSet.has(cat);
         const alreadyOwned = ownedSet.has(cat);
-        const isRecent = !alreadyOwned && cat === recentShelf;
+        const isRecent = cat === recentShelf;
         const badgeHtml = alreadyOwned
-          ? `<span class="multi-shelf-tag">In shelf</span>`
+          ? `<span class="multi-shelf-tag">${isRecent ? "Recent • In shelf" : "In shelf"}</span>`
           : isRecent
             ? `<span class="multi-shelf-tag">Recent</span>`
             : "";
@@ -1659,6 +1674,7 @@ class BookKeeperApp {
       this.findAllBookLocations(this.state.activeBook).map((m) => m.category)
     );
     const recentShelf = this.#getMostRecentShelf();
+    const orderedCategories = this.#getOrderedChecklistCategories(ownedCategories);
 
     titleEl.textContent = "Add to shelf / shelves";
     msgEl.textContent = `Check every shelf where "${this.state.activeBook.title}" belongs:`;
@@ -1669,14 +1685,22 @@ class BookKeeperApp {
     pickerBox.innerHTML = `
       <input type="search" class="text-input multi-shelf-search" placeholder="Search shelves..." autocomplete="off" style="margin-bottom:8px;" />
       <div class="multi-shelf-checklist" style="max-height:216px;overflow-y:auto;">
-        ${[...this.shelves.keys()]
+        ${orderedCategories
           .map((cat) => {
             const isChecked =
               ownedCategories.size > 0 ? ownedCategories.has(cat) : cat === recentShelf;
+            const alreadyOwned = ownedCategories.has(cat);
+            const isRecent = cat === recentShelf;
+            const badgeHtml = alreadyOwned
+              ? `<span class="multi-shelf-tag">${isRecent ? "Recent • In shelf" : "In shelf"}</span>`
+              : isRecent
+                ? `<span class="multi-shelf-tag">Recent</span>`
+                : "";
             return `
               <label class="multi-shelf-option">
                 <input type="checkbox" value="${this.#escapeAttr(cat)}" ${isChecked ? "checked" : ""} />
                 <span class="multi-shelf-name">${this.#escapeHtml(cat)}</span>
+                ${badgeHtml}
               </label>
             `;
           })
