@@ -538,7 +538,7 @@ body {
 
 .peeking-capy-slot {
   position: absolute;
-  right: -24px;
+  right: -28px;
   bottom: 2px;
   width: 44px;
   pointer-events: none;
@@ -780,11 +780,11 @@ body {
 
 #capy-cool-slot {
   width: 100%;
-  min-height: 164px;
+  min-height: 205px;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 10px 0 4px;
+  padding: 10px 0 6px;
   z-index: 3;
 }
 
@@ -1231,8 +1231,8 @@ body {
 
 .capy-cool {
   width: auto;
-  max-width: 215px;
-  max-height: 175px;
+  max-width: 250px;
+  max-height: 215px;
   height: auto;
 }
 
