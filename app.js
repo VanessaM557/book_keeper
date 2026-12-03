@@ -162,7 +162,7 @@ const Artwork = {
   },
 
   coolCapybara() {
-    return `<img src="./coolCapy.png" alt="Cool Capybara saying cool find!" class="capy-art capy-cool" />`;
+    return `<img src="./coolCapy.png" alt="Cool Capybara saying cool find!" class="capy-art capy-cool" style="width:auto;max-width:190px;max-height:155px;height:auto;object-fit:contain;display:block;margin:4px auto;" />`;
   },
 
   blueBookFallback() {
@@ -333,6 +333,7 @@ class BookKeeperApp {
       activeBook: null,
       detailShelfCategory: "",
       detailBookIndex: -1,
+      checklistSearch: "",
     };
   }
 
@@ -379,6 +380,23 @@ class BookKeeperApp {
       return this.state.activeShelf;
     }
     return this.shelves.size > 0 ? [...this.shelves.keys()][0] : "";
+  }
+
+  #getMostRecentShelf() {
+    if (this.prefs.lastUsedShelf && this.shelves.has(this.prefs.lastUsedShelf)) {
+      return this.prefs.lastUsedShelf;
+    }
+    let latestCat = "";
+    let latestTime = -1;
+    for (const [cat, shelf] of this.shelves.entries()) {
+      const ts = Number(shelf?.updatedAt || 0);
+      if (ts > latestTime) {
+        latestTime = ts;
+        latestCat = cat;
+      }
+    }
+    if (latestCat) return latestCat;
+    return this.#getPreferredShelf();
   }
 
   async init() {
@@ -432,12 +450,34 @@ class BookKeeperApp {
     const picker = document.getElementById("existing-shelf-picker");
     if (!picker) return;
 
+    let searchInput = document.getElementById("multi-shelf-search");
+    if (!searchInput) {
+      searchInput = document.createElement("input");
+      searchInput.type = "search";
+      searchInput.id = "multi-shelf-search";
+      searchInput.className = "text-input multi-shelf-search";
+      searchInput.placeholder = "Search shelves...";
+      searchInput.autocomplete = "off";
+      searchInput.style.marginBottom = "8px";
+      picker.insertBefore(searchInput, picker.firstChild);
+
+      searchInput.addEventListener("input", (e) => {
+        this.state.checklistSearch = e.target.value;
+        this.#filterMultiShelfChecklistRows();
+      });
+    }
+
     let checklist = document.getElementById("multi-shelf-checklist");
     if (!checklist) {
       checklist = document.createElement("div");
       checklist.id = "multi-shelf-checklist";
       checklist.className = "multi-shelf-checklist";
-      picker.insertBefore(checklist, picker.firstChild);
+      checklist.style.maxHeight = "216px";
+      checklist.style.overflowY = "auto";
+      searchInput.insertAdjacentElement("afterend", checklist);
+    } else {
+      checklist.style.maxHeight = "216px";
+      checklist.style.overflowY = "auto";
     }
 
     const selectEl = document.getElementById("existing-shelf-select");
@@ -465,6 +505,16 @@ class BookKeeperApp {
         ownedFlow.appendChild(manageBtn);
       }
     }
+  }
+
+  #filterMultiShelfChecklistRows() {
+    const checklist = document.getElementById("multi-shelf-checklist");
+    if (!checklist) return;
+    const q = (this.state.checklistSearch || "").trim().toLowerCase();
+    checklist.querySelectorAll(".multi-shelf-option").forEach((label) => {
+      const name = (label.querySelector(".multi-shelf-name")?.textContent || "").toLowerCase();
+      label.classList.toggle("is-hidden", Boolean(q) && !name.includes(q));
+    });
   }
 
   #ensureBookDetailView() {
@@ -505,7 +555,7 @@ class BookKeeperApp {
               <option value="selected">Select specific shelves...</option>
             </select>
 
-            <div id="detail-edit-shelf-picker" class="multi-shelf-checklist is-hidden" style="margin-top:8px;"></div>
+            <div id="detail-edit-shelf-picker" class="multi-shelf-checklist is-hidden" style="margin-top:8px;max-height:216px;overflow-y:auto;"></div>
 
             <div class="cover-capture-actions" style="display:flex;gap:8px;margin:8px 0;">
               <button type="button" id="btn-detail-camera" class="outline-pill-btn">Use Camera</button>
@@ -583,7 +633,11 @@ class BookKeeperApp {
     if (cashSlot) cashSlot.innerHTML = Artwork.moneyCapybara();
 
     const coolSlot = document.getElementById("capy-cool-slot");
-    if (coolSlot) coolSlot.innerHTML = Artwork.coolCapybara();
+    if (coolSlot) {
+      coolSlot.style.minHeight = "145px";
+      coolSlot.style.padding = "6px 0";
+      coolSlot.innerHTML = Artwork.coolCapybara();
+    }
 
     const barcodeEl = document.getElementById("barcode-placeholder");
     if (barcodeEl) {
@@ -854,6 +908,9 @@ class BookKeeperApp {
       const picker = document.getElementById("existing-shelf-picker");
       const willShow = picker.classList.contains("is-hidden");
       if (willShow) {
+        this.state.checklistSearch = "";
+        const searchEl = document.getElementById("multi-shelf-search");
+        if (searchEl) searchEl.value = "";
         this.renderMultiShelfChecklist();
       }
       picker.classList.toggle("is-hidden", !willShow);
@@ -1541,15 +1598,15 @@ class BookKeeperApp {
 
     const currentMatches = this.findAllBookLocations(this.state.activeBook);
     const ownedSet = new Set(currentMatches.map((m) => m.category));
-    const preferred = this.#getPreferredShelf();
+    const recentShelf = this.#getMostRecentShelf();
 
     let selectedSet;
     if (selectedOverride instanceof Set) {
       selectedSet = new Set(selectedOverride);
     } else if (ownedSet.size > 0) {
       selectedSet = new Set(ownedSet);
-    } else if (preferred && this.shelves.has(preferred)) {
-      selectedSet = new Set([preferred]);
+    } else if (recentShelf && this.shelves.has(recentShelf)) {
+      selectedSet = new Set([recentShelf]);
     } else {
       selectedSet = new Set();
     }
@@ -1558,15 +1615,23 @@ class BookKeeperApp {
       .map((cat) => {
         const isChecked = selectedSet.has(cat);
         const alreadyOwned = ownedSet.has(cat);
+        const isRecent = !alreadyOwned && cat === recentShelf;
+        const badgeHtml = alreadyOwned
+          ? `<span class="multi-shelf-tag">In shelf</span>`
+          : isRecent
+            ? `<span class="multi-shelf-tag">Recent</span>`
+            : "";
         return `
           <label class="multi-shelf-option">
             <input type="checkbox" value="${this.#escapeAttr(cat)}" ${isChecked ? "checked" : ""} />
             <span class="multi-shelf-name">${this.#escapeHtml(cat)}</span>
-            ${alreadyOwned ? `<span class="multi-shelf-tag">In shelf</span>` : ""}
+            ${badgeHtml}
           </label>
         `;
       })
       .join("");
+
+    this.#filterMultiShelfChecklistRows();
   }
 
   #getSelectedChecklistCategories() {
@@ -1593,6 +1658,7 @@ class BookKeeperApp {
     const ownedCategories = new Set(
       this.findAllBookLocations(this.state.activeBook).map((m) => m.category)
     );
+    const recentShelf = this.#getMostRecentShelf();
 
     titleEl.textContent = "Add to shelf / shelves";
     msgEl.textContent = `Check every shelf where "${this.state.activeBook.title}" belongs:`;
@@ -1600,17 +1666,33 @@ class BookKeeperApp {
     inputEl.classList.add("is-hidden");
 
     const pickerBox = document.createElement("div");
-    pickerBox.className = "multi-shelf-checklist";
-    pickerBox.innerHTML = [...this.shelves.keys()]
-      .map(
-        (cat) => `
-        <label class="multi-shelf-option">
-          <input type="checkbox" value="${this.#escapeAttr(cat)}" ${ownedCategories.has(cat) ? "checked" : ""} />
-          <span class="multi-shelf-name">${this.#escapeHtml(cat)}</span>
-        </label>
-      `
-      )
-      .join("");
+    pickerBox.innerHTML = `
+      <input type="search" class="text-input multi-shelf-search" placeholder="Search shelves..." autocomplete="off" style="margin-bottom:8px;" />
+      <div class="multi-shelf-checklist" style="max-height:216px;overflow-y:auto;">
+        ${[...this.shelves.keys()]
+          .map((cat) => {
+            const isChecked =
+              ownedCategories.size > 0 ? ownedCategories.has(cat) : cat === recentShelf;
+            return `
+              <label class="multi-shelf-option">
+                <input type="checkbox" value="${this.#escapeAttr(cat)}" ${isChecked ? "checked" : ""} />
+                <span class="multi-shelf-name">${this.#escapeHtml(cat)}</span>
+              </label>
+            `;
+          })
+          .join("")}
+      </div>
+    `;
+
+    const modalSearch = pickerBox.querySelector("input[type='search']");
+    const modalList = pickerBox.querySelector(".multi-shelf-checklist");
+    modalSearch.addEventListener("input", () => {
+      const q = modalSearch.value.trim().toLowerCase();
+      modalList.querySelectorAll(".multi-shelf-option").forEach((opt) => {
+        const name = (opt.querySelector(".multi-shelf-name")?.textContent || "").toLowerCase();
+        opt.classList.toggle("is-hidden", Boolean(q) && !name.includes(q));
+      });
+    });
 
     card.insertBefore(pickerBox, card.querySelector(".modal-actions"));
     modal.classList.remove("is-hidden");
@@ -1623,7 +1705,7 @@ class BookKeeperApp {
     };
 
     const handleConfirm = async () => {
-      const selected = [...pickerBox.querySelectorAll('input[type="checkbox"]:checked')].map(
+      const selected = [...modalList.querySelectorAll('input[type="checkbox"]:checked')].map(
         (cb) => cb.value
       );
       cleanup();
@@ -1666,6 +1748,9 @@ class BookKeeperApp {
       flowOwned.classList.add("is-hidden");
       flowNew.classList.remove("is-hidden");
       document.getElementById("existing-shelf-picker").classList.add("is-hidden");
+      this.state.checklistSearch = "";
+      const searchEl = document.getElementById("multi-shelf-search");
+      if (searchEl) searchEl.value = "";
       this.renderMultiShelfChecklist();
     }
   }
@@ -2124,6 +2209,7 @@ class BookKeeperApp {
     if (!this.findBookInShelf(category, book)) {
       shelf.books.push(this.#cloneBookRecord(book));
     }
+    shelf.updatedAt = Date.now();
     await this.repo.saveShelf(shelf);
     await this.#rememberShelf(category);
     this.renderDrawers();
