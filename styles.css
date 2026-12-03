@@ -780,11 +780,11 @@ body {
 
 #capy-cool-slot {
   width: 100%;
-  min-height: 205px;
+  min-height: 305px;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 10px 0 6px;
+  padding: 10px 0 8px;
   z-index: 3;
 }
 
@@ -1231,8 +1231,8 @@ body {
 
 .capy-cool {
   width: auto;
-  max-width: 250px;
-  max-height: 215px;
+  max-width: 350px;
+  max-height: 315px;
   height: auto;
 }
 
