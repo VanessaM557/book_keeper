@@ -424,6 +424,7 @@ class BookKeeperApp {
     ]);
     this.prefs = loadedPrefs;
     this.#syncShelfMap(records);
+    this.#ensureShelfSortOptions();
     this.#ensureBookDetailView();
     this.#ensurePhotoCaptureInputs();
     this.#ensureMultiShelfResultUi();
@@ -431,6 +432,29 @@ class BookKeeperApp {
     this.#mountStaticIllustrations();
     this.#bindEvents();
     this.renderAll();
+  }
+
+  #ensureShelfSortOptions() {
+    const sortSelect = document.getElementById("shelf-sort-select");
+    if (!sortSelect) return;
+
+    const desired = [
+      { value: "default", label: "Order Added" },
+      { value: "title", label: "Title (A–Z)" },
+      { value: "title-desc", label: "Title (Z–A)" },
+      { value: "author", label: "Author (A–Z)" },
+      { value: "author-desc", label: "Author (Z–A)" },
+      { value: "isbn", label: "ISBN" },
+    ];
+
+    const existingValues = new Set([...sortSelect.options].map((o) => o.value));
+    const missing = desired.filter((d) => !existingValues.has(d.value));
+    if (missing.length > 0) {
+      sortSelect.innerHTML = desired
+        .map((opt) => `<option value="${opt.value}">${opt.label}</option>`)
+        .join("");
+      sortSelect.value = this.state.shelfSort || "default";
+    }
   }
 
   #syncShelfMap(records) {
@@ -542,7 +566,6 @@ class BookKeeperApp {
       });
     }
 
-    // Move specific elements (and any immediately preceding label) without pulling mixed containers
     const moveNodeWithLabel = (node, targetPanel) => {
       if (!node || !targetPanel) return;
       const prev = node.previousElementSibling;
@@ -579,7 +602,7 @@ class BookKeeperApp {
       const toggleEl = document.getElementById(toggleId);
       if (!toggleEl) continue;
       const toggleRow =
-        toggleEl.closest(".toggle-row, .pref-row, .checkbox-row") ||
+        toggleEl.closest(".toggle-row, .pref-row, .checkbox-row, .pref-toggle") ||
         (toggleEl.parentElement?.tagName === "LABEL" ? toggleEl.parentElement : null);
       if (toggleRow) {
         prefsPanel.appendChild(toggleRow);
@@ -615,7 +638,6 @@ class BookKeeperApp {
     }
     moveNodeWithLabel(document.getElementById("btn-clear-all-data"), dataPanel);
 
-    // Clean up any leftover empty .drawer-section nodes in rightDrawerBody
     for (const sec of [...rightDrawerBody.querySelectorAll(":scope > .drawer-section")]) {
       if (sec === menuEl || sec === subPanelEl) continue;
       const hasInteractive = sec.querySelector("button, input, select, #manage-shelves-list");
@@ -1486,6 +1508,8 @@ class BookKeeperApp {
   }
 
   renderShelfDetail() {
+    this.#ensureShelfSortOptions();
+
     let shelf = this.shelves.get(this.state.activeShelf);
     if (!shelf && this.shelves.size > 0) {
       const fallbackCat = this.#getPreferredShelf();
@@ -1497,6 +1521,11 @@ class BookKeeperApp {
     if (!shelf) return;
 
     document.getElementById("shelf-detail-title").textContent = shelf.category;
+    const sortSelect = document.getElementById("shelf-sort-select");
+    if (sortSelect && sortSelect.value !== this.state.shelfSort) {
+      sortSelect.value = this.state.shelfSort;
+    }
+
     const editBtn = document.getElementById("btn-toggle-shelf-edit");
     editBtn.classList.toggle("is-active", this.state.shelfEditMode);
     editBtn.textContent = this.state.shelfEditMode ? "Done" : "Edit";
@@ -1515,8 +1544,12 @@ class BookKeeperApp {
 
     if (this.state.shelfSort === "title") {
       books.sort((a, b) => a.title.localeCompare(b.title));
+    } else if (this.state.shelfSort === "title-desc") {
+      books.sort((a, b) => b.title.localeCompare(a.title));
     } else if (this.state.shelfSort === "author") {
       books.sort((a, b) => a.author.localeCompare(b.author));
+    } else if (this.state.shelfSort === "author-desc") {
+      books.sort((a, b) => b.author.localeCompare(a.author));
     } else if (this.state.shelfSort === "isbn") {
       books.sort((a, b) => (a.isbn13 || a.isbn10).localeCompare(b.isbn13 || b.isbn10));
     }
@@ -1534,14 +1567,29 @@ class BookKeeperApp {
           const originalIdx = shelf.books.indexOf(book);
           const coverSrc = book.image || fallbackCover;
           return `
-            <div class="book-tile" data-book-idx="${originalIdx}">
+            <div
+              class="book-tile"
+              data-book-idx="${originalIdx}"
+              role="button"
+              tabindex="0"
+              style="cursor:pointer;touch-action:manipulation;min-width:0;display:flex;flex-direction:column;align-items:center;"
+            >
               ${
                 this.state.shelfEditMode
                   ? `<button type="button" class="book-delete-badge" data-del-idx="${originalIdx}" aria-label="Delete book">&times;</button>`
                   : ""
               }
-              <img class="book-cover-img" src="${this.#escapeAttr(coverSrc)}" alt="${this.#escapeAttr(book.title)}" onerror="this.src='${fallbackCover}'" />
-              <span class="book-tile-caption">${this.#escapeHtml(book.title)}</span>
+              <img
+                class="book-cover-img"
+                src="${this.#escapeAttr(coverSrc)}"
+                alt="${this.#escapeAttr(book.title)}"
+                style="pointer-events:none;"
+                onerror="this.src='${fallbackCover}'"
+              />
+              <span
+                class="book-tile-caption"
+                style="pointer-events:none;white-space:normal;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;text-overflow:clip;line-height:1.22;font-size:0.75rem;max-width:100%;word-break:break-word;text-align:center;"
+              >${this.#escapeHtml(book.title)}</span>
             </div>
           `;
         })
@@ -1549,7 +1597,7 @@ class BookKeeperApp {
 
       rowsHtml += `
         <div class="shelf-book-row">
-          <div class="shelf-books-grid">${tilesHtml}</div>
+          <div class="shelf-books-grid" style="gap:8px;padding-left:6px;padding-right:6px;">${tilesHtml}</div>
           <div class="plank-unit">
             <div class="plank-top"></div>
             <div class="plank-front"></div>
@@ -1576,10 +1624,36 @@ class BookKeeperApp {
     });
 
     rowsContainer.querySelectorAll("[data-book-idx]").forEach((tile) => {
-      tile.addEventListener("click", () => {
+      const idx = Number(tile.dataset.bookIdx);
+      let handledByPointer = false;
+
+      tile.addEventListener("pointerup", (e) => {
         if (this.state.shelfEditMode) return;
-        const idx = Number(tile.dataset.bookIdx);
+        if (e.target.closest("[data-del-idx]")) return;
+        if (e.button !== undefined && e.button !== 0) return;
+        handledByPointer = true;
+        setTimeout(() => {
+          handledByPointer = false;
+        }, 250);
         this.openShelfBookDetail(shelf.category, idx);
+      });
+
+      tile.addEventListener("click", (e) => {
+        if (this.state.shelfEditMode) return;
+        if (e.target.closest("[data-del-idx]")) return;
+        if (handledByPointer) {
+          handledByPointer = false;
+          return;
+        }
+        this.openShelfBookDetail(shelf.category, idx);
+      });
+
+      tile.addEventListener("keydown", (e) => {
+        if (this.state.shelfEditMode) return;
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          this.openShelfBookDetail(shelf.category, idx);
+        }
       });
     });
   }
@@ -1602,7 +1676,7 @@ class BookKeeperApp {
 
     this.state.detailEditCoverDataUrl = book.image || "";
     this.toggleDetailEditForm(false);
-    this.navigate("book-detail");
+    await this.navigate("book-detail");
   }
 
   toggleDetailEditForm(show) {
