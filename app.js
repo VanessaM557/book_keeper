@@ -162,7 +162,7 @@ const Artwork = {
   },
 
   coolCapybara() {
-    return `<img src="./coolCapy.png" alt="Cool Capybara saying cool find!" class="capy-art capy-cool" style="width:auto;max-width:240px;max-height:215px;height:auto;object-fit:contain;display:block;margin:4px auto;" />`;
+    return `<img src="./coolCapy.png" alt="Cool Capybara saying cool find!" class="capy-art capy-cool" style="width:auto;max-width:310px;max-height:280px;height:265px;object-fit:contain;display:block;margin:2px auto;" />`;
   },
 
   blueBookFallback() {
@@ -444,8 +444,14 @@ class BookKeeperApp {
     const rightDrawerBody = document.querySelector("#right-drawer .drawer-body");
     if (!rightDrawerBody) return;
 
-    if (!document.getElementById("settings-three-menu")) {
-      const menuEl = document.createElement("div");
+    let menuEl = document.getElementById("settings-three-menu");
+    let subPanelEl = document.getElementById("settings-subpanel");
+    let shelvesPanel = document.getElementById("settings-panel-shelves");
+    let prefsPanel = document.getElementById("settings-panel-prefs");
+    let dataPanel = document.getElementById("settings-panel-data");
+
+    if (!menuEl || !subPanelEl) {
+      menuEl = document.createElement("div");
       menuEl.id = "settings-three-menu";
       menuEl.className = "drawer-section";
       menuEl.style.gap = "10px";
@@ -461,7 +467,7 @@ class BookKeeperApp {
         </button>
       `;
 
-      const subPanelEl = document.createElement("div");
+      subPanelEl = document.createElement("div");
       subPanelEl.id = "settings-subpanel";
       subPanelEl.className = "drawer-section is-hidden";
       subPanelEl.innerHTML = `
@@ -471,39 +477,19 @@ class BookKeeperApp {
         <div id="settings-subpanel-content" class="drawer-section"></div>
       `;
 
-      const existingSections = [...rightDrawerBody.querySelectorAll(":scope > .drawer-section")];
-      const versionEl = rightDrawerBody.querySelector(".version-note");
-
-      const shelvesPanel = document.createElement("div");
+      shelvesPanel = document.createElement("div");
       shelvesPanel.id = "settings-panel-shelves";
       shelvesPanel.className = "drawer-section";
 
-      const prefsPanel = document.createElement("div");
+      prefsPanel = document.createElement("div");
       prefsPanel.id = "settings-panel-prefs";
       prefsPanel.className = "drawer-section";
 
-      const dataPanel = document.createElement("div");
+      dataPanel = document.createElement("div");
       dataPanel.id = "settings-panel-data";
       dataPanel.className = "drawer-section";
 
-      for (const sec of existingSections) {
-        const labelText = (sec.querySelector(".drawer-label")?.textContent || "").toLowerCase();
-        const hasNewShelfBtn = Boolean(sec.querySelector("#btn-settings-new-shelf"));
-        const hasClearBtn = Boolean(sec.querySelector("#btn-clear-all-data"));
-        const hasExportBtn = Boolean(sec.querySelector("#btn-export-full"));
-        const hasDefaultShelf = Boolean(sec.querySelector("#pref-default-shelf"));
-
-        if (hasClearBtn) {
-          dataPanel.appendChild(sec);
-        } else if (hasExportBtn) {
-          dataPanel.prepend(sec);
-        } else if (hasNewShelfBtn || labelText.includes("manage shelves")) {
-          shelvesPanel.appendChild(sec);
-        } else if (hasDefaultShelf || labelText.includes("scanner") || labelText.includes("preference")) {
-          prefsPanel.appendChild(sec);
-        }
-      }
-
+      const versionEl = rightDrawerBody.querySelector(".version-note");
       const subContent = subPanelEl.querySelector("#settings-subpanel-content");
       subContent.append(shelvesPanel, prefsPanel, dataPanel);
 
@@ -527,6 +513,41 @@ class BookKeeperApp {
         this.renderSettingsThreeMenu();
       });
     }
+
+    // Explicitly route each control/container to its matching sub-panel so nothing leaks
+    const routeElementToPanel = (el, targetPanel) => {
+      if (!el || !targetPanel) return;
+      const section =
+        el.closest(".drawer-section") ||
+        el.parentElement;
+      if (
+        section &&
+        section !== rightDrawerBody &&
+        section !== shelvesPanel &&
+        section !== prefsPanel &&
+        section !== dataPanel &&
+        section !== menuEl &&
+        section !== subPanelEl &&
+        !section.contains(menuEl) &&
+        !section.contains(subPanelEl)
+      ) {
+        targetPanel.appendChild(section);
+      } else if (!targetPanel.contains(el)) {
+        targetPanel.appendChild(el);
+      }
+    };
+
+    routeElementToPanel(document.getElementById("manage-shelves-list"), shelvesPanel);
+    routeElementToPanel(document.getElementById("btn-settings-new-shelf"), shelvesPanel);
+
+    routeElementToPanel(document.getElementById("pref-default-shelf"), prefsPanel);
+    routeElementToPanel(document.getElementById("pref-sound-toggle"), prefsPanel);
+    routeElementToPanel(document.getElementById("pref-vibrate-toggle"), prefsPanel);
+
+    routeElementToPanel(document.getElementById("btn-export-full"), dataPanel);
+    routeElementToPanel(document.getElementById("btn-export-single"), dataPanel);
+    routeElementToPanel(document.getElementById("import-json-file"), dataPanel);
+    routeElementToPanel(document.getElementById("btn-clear-all-data"), dataPanel);
   }
 
   renderSettingsThreeMenu() {
@@ -764,8 +785,8 @@ class BookKeeperApp {
 
     const coolSlot = document.getElementById("capy-cool-slot");
     if (coolSlot) {
-      coolSlot.style.minHeight = "205px";
-      coolSlot.style.padding = "10px 0 6px";
+      coolSlot.style.minHeight = "265px";
+      coolSlot.style.padding = "6px 0 2px";
       coolSlot.innerHTML = Artwork.coolCapybara();
     }
 
@@ -1127,6 +1148,9 @@ class BookKeeperApp {
 
     if (screen === "library") this.renderLibrary();
     if (screen === "shelf") {
+      if (!this.state.activeShelf || !this.shelves.has(this.state.activeShelf)) {
+        this.state.activeShelf = this.#getPreferredShelf();
+      }
       if (this.state.activeShelf) await this.#rememberShelf(this.state.activeShelf);
       this.renderShelfDetail();
     }
@@ -1246,7 +1270,7 @@ class BookKeeperApp {
         }
 
         return `
-          <article class="library-shelf-card" data-open-shelf="${this.#escapeAttr(category)}">
+          <article class="library-shelf-card" data-open-shelf="${this.#escapeAttr(category)}" style="cursor:pointer;touch-action:manipulation;">
             <div class="shelf-props-layer">${propsHtml}</div>
             <div class="plank-unit">
               <div class="plank-top"></div>
@@ -1266,12 +1290,12 @@ class BookKeeperApp {
       })
       .join("");
 
-    const LONG_PRESS_MS = 520;
+    const LONG_PRESS_MS = 580;
 
     container.querySelectorAll("[data-open-shelf]").forEach((card) => {
       const category = card.dataset.openShelf;
       let pressTimer = null;
-      let longPressTriggered = false;
+      let suppressNextClick = false;
       let startX = 0;
       let startY = 0;
 
@@ -1284,12 +1308,12 @@ class BookKeeperApp {
 
       card.addEventListener("pointerdown", (e) => {
         if (e.button !== undefined && e.button !== 0) return;
-        longPressTriggered = false;
+        suppressNextClick = false;
         startX = e.clientX;
         startY = e.clientY;
         clearPressTimer();
         pressTimer = setTimeout(() => {
-          longPressTriggered = true;
+          suppressNextClick = true;
           if (this.prefs.vibrateEnabled && navigator.vibrate) {
             navigator.vibrate(40);
           }
@@ -1299,28 +1323,30 @@ class BookKeeperApp {
 
       card.addEventListener("pointermove", (e) => {
         if (!pressTimer) return;
-        if (Math.abs(e.clientX - startX) > 12 || Math.abs(e.clientY - startY) > 12) {
+        if (Math.abs(e.clientX - startX) > 14 || Math.abs(e.clientY - startY) > 14) {
           clearPressTimer();
         }
       });
 
       card.addEventListener("pointerup", clearPressTimer);
       card.addEventListener("pointercancel", clearPressTimer);
+
       card.addEventListener("contextmenu", (e) => {
         e.preventDefault();
         clearPressTimer();
-        longPressTriggered = true;
+        suppressNextClick = true;
         this.openShelfActionsModal(category);
       });
 
       card.addEventListener("click", async () => {
-        if (longPressTriggered) {
-          longPressTriggered = false;
+        clearPressTimer();
+        if (suppressNextClick) {
+          suppressNextClick = false;
           return;
         }
-        await this.#rememberShelf(category);
+        this.state.activeShelf = category;
         this.state.shelfEditMode = false;
-        this.navigate("shelf");
+        await this.navigate("shelf");
       });
     });
   }
@@ -1392,7 +1418,14 @@ class BookKeeperApp {
   }
 
   renderShelfDetail() {
-    const shelf = this.shelves.get(this.state.activeShelf);
+    let shelf = this.shelves.get(this.state.activeShelf);
+    if (!shelf && this.shelves.size > 0) {
+      const fallbackCat = this.#getPreferredShelf();
+      if (fallbackCat && this.shelves.has(fallbackCat)) {
+        this.state.activeShelf = fallbackCat;
+        shelf = this.shelves.get(fallbackCat);
+      }
+    }
     if (!shelf) return;
 
     document.getElementById("shelf-detail-title").textContent = shelf.category;
