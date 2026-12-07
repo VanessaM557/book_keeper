@@ -19,7 +19,6 @@ const SPLASH_DURATION_MS = 2000;
 const BOOKSCOUTER_SEARCH_URL = "https://api.bookscouter.com/v4/search/new";
 
 const DEFAULT_PREFS = {
-  defaultShelf: "",
   lastUsedShelf: "",
   soundEnabled: true,
   vibrateEnabled: true,
@@ -67,6 +66,7 @@ class ShelfRepository {
       const req = tx.objectStore(STORE_SHELVES).put({
         category: record.category,
         books: record.books || [],
+        createdAt: record.createdAt ?? Date.now(),
         updatedAt: record.updatedAt ?? Date.now(),
       });
       req.onerror = () => reject(req.error);
@@ -232,7 +232,6 @@ function parseBookScouterMember(item, requestedIsbn) {
   const isbn10 = normalizeIsbn(item.isbn10);
   const isbn13 = normalizeIsbn(item.isbn13);
 
-  // Strict ISBN match: only accept items whose ISBN-10 or ISBN-13 matches the query
   if (cleanRequested && isbn10 !== cleanRequested && isbn13 !== cleanRequested) {
     return null;
   }
@@ -253,6 +252,7 @@ function parseBookScouterMember(item, requestedIsbn) {
     description: stripHtmlToText(item.description || ""),
     rating: 0,
     notes: "",
+    addedAt: Date.now(),
   };
 }
 
@@ -300,6 +300,7 @@ async function lookupBookByIsbn(rawIsbn) {
         description: "",
         rating: 0,
         notes: "",
+        addedAt: Date.now(),
       };
     } catch (err) {
       lastError = err;
@@ -320,6 +321,7 @@ class BookKeeperApp {
     this.state = {
       screen: "library",
       activeShelf: "",
+      settingsSection: null, // null = 3-button menu ("shelves" | "prefs" | "backup")
       librarySort: "default",
       shelfSearch: "",
       shelfSort: "default",
@@ -345,20 +347,27 @@ class BookKeeperApp {
       // Ignore restricted localStorage
     }
     const storedDb = await this.repo.getPrefs();
-    return {
+    const merged = {
       ...DEFAULT_PREFS,
       ...(storedDb || {}),
       ...(storedLocal || {}),
     };
+    delete merged.defaultShelf;
+    return merged;
   }
 
   async #savePrefs() {
+    const cleanPrefs = {
+      lastUsedShelf: this.prefs.lastUsedShelf || "",
+      soundEnabled: Boolean(this.prefs.soundEnabled),
+      vibrateEnabled: Boolean(this.prefs.vibrateEnabled),
+    };
     try {
-      localStorage.setItem(PREFS_KEY, JSON.stringify(this.prefs));
+      localStorage.setItem(PREFS_KEY, JSON.stringify(cleanPrefs));
     } catch {
       // Ignore restricted localStorage
     }
-    await this.repo.savePrefs(this.prefs);
+    await this.repo.savePrefs(cleanPrefs);
   }
 
   async #rememberShelf(category) {
@@ -371,9 +380,6 @@ class BookKeeperApp {
   #getPreferredShelf() {
     if (this.prefs.lastUsedShelf && this.shelves.has(this.prefs.lastUsedShelf)) {
       return this.prefs.lastUsedShelf;
-    }
-    if (this.prefs.defaultShelf && this.shelves.has(this.prefs.defaultShelf)) {
-      return this.prefs.defaultShelf;
     }
     if (this.state.activeShelf && this.shelves.has(this.state.activeShelf)) {
       return this.state.activeShelf;
@@ -388,7 +394,8 @@ class BookKeeperApp {
     ]);
     this.prefs = loadedPrefs;
     this.#syncShelfMap(records);
-    this.#ensureShelfSortOptions();
+    this.#ensureSettingsMenuStructure();
+    this.#ensureSortSelectOptions();
     this.#ensureBookDetailView();
     this.#ensurePhotoCaptureInputs();
     this.#ensureMultiShelfResultUi();
@@ -397,33 +404,116 @@ class BookKeeperApp {
     this.renderAll();
   }
 
-  #ensureShelfSortOptions() {
-    const sortSelect = document.getElementById("shelf-sort-select");
-    if (!sortSelect) return;
+  #ensureSettingsMenuStructure() {
+    const drawerBody = document.querySelector("#right-drawer .drawer-body");
+    if (!drawerBody) return;
 
-    const desired = [
-      { value: "default", label: "Order Added" },
-      { value: "title", label: "Title (A–Z)" },
-      { value: "title-desc", label: "Title (Z–A)" },
-      { value: "author", label: "Author (A–Z)" },
-      { value: "author-desc", label: "Author (Z–A)" },
-      { value: "isbn", label: "ISBN" },
-    ];
+    const menuEl = document.getElementById("settings-root-menu");
+    const panelsEl = document.getElementById("settings-section-panels");
+    if (menuEl && panelsEl) return;
 
-    const existingValues = new Set([...sortSelect.options].map((o) => o.value));
-    if (desired.some((d) => !existingValues.has(d.value))) {
-      sortSelect.innerHTML = desired
-        .map((opt) => `<option value="${opt.value}">${opt.label}</option>`)
+    const sections = [...drawerBody.querySelectorAll(".drawer-section")];
+    const footerEl = drawerBody.querySelector(".drawer-footer");
+
+    const rootMenu = document.createElement("div");
+    rootMenu.id = "settings-root-menu";
+    rootMenu.className = "settings-menu-stack";
+    rootMenu.style.cssText = "display:flex;flex-direction:column;gap:14px;padding:8px 0 18px;";
+    rootMenu.innerHTML = `
+      <button type="button" id="btn-menu-manage-shelves" class="outline-pill-btn full-width" style="padding:14px 18px;font-size:1rem;">Manage Shelves</button>
+      <button type="button" id="btn-menu-scanner-prefs" class="outline-pill-btn full-width" style="padding:14px 18px;font-size:1rem;">Scanner &amp; App Preferences</button>
+      <button type="button" id="btn-menu-backup-data" class="outline-pill-btn full-width" style="padding:14px 18px;font-size:1rem;">Import/Export &amp; Data Clearing</button>
+    `;
+
+    const panelsWrap = document.createElement("div");
+    panelsWrap.id = "settings-section-panels";
+    panelsWrap.className = "is-hidden";
+
+    const backBtn = document.createElement("button");
+    backBtn.type = "button";
+    backBtn.id = "btn-settings-back-menu";
+    backBtn.className = "outline-pill-btn";
+    backBtn.textContent = "← Back to Settings";
+    backBtn.style.cssText = "margin-bottom:14px;";
+    backBtn.addEventListener("click", () => {
+      this.state.settingsSection = null;
+      this.renderDrawers();
+    });
+
+    panelsWrap.appendChild(backBtn);
+
+    const keys = ["backup", "prefs", "shelves"];
+    sections.forEach((sec, idx) => {
+      sec.dataset.settingsPanel = keys[idx] || "backup";
+      sec.classList.add("is-hidden");
+      panelsWrap.appendChild(sec);
+    });
+
+    drawerBody.insertBefore(rootMenu, footerEl || null);
+    drawerBody.insertBefore(panelsWrap, footerEl || null);
+
+    rootMenu.querySelector("#btn-menu-manage-shelves").addEventListener("click", () => {
+      this.state.settingsSection = "shelves";
+      this.renderDrawers();
+    });
+    rootMenu.querySelector("#btn-menu-scanner-prefs").addEventListener("click", () => {
+      this.state.settingsSection = "prefs";
+      this.renderDrawers();
+    });
+    rootMenu.querySelector("#btn-menu-backup-data").addEventListener("click", () => {
+      this.state.settingsSection = "backup";
+      this.renderDrawers();
+    });
+  }
+
+  #ensureSortSelectOptions() {
+    const shelfSortSelect = document.getElementById("shelf-sort-select");
+    if (shelfSortSelect) {
+      const shelfOptions = [
+        { value: "default", label: "Order Added" },
+        { value: "title", label: "Title (A–Z)" },
+        { value: "title-desc", label: "Title (Z–A)" },
+        { value: "author", label: "Author (A–Z)" },
+        { value: "author-desc", label: "Author (Z–A)" },
+        { value: "date-added", label: "Date Added" },
+        { value: "most-books", label: "Most Books" },
+      ];
+      shelfSortSelect.innerHTML = shelfOptions
+        .map((o) => `<option value="${o.value}">${o.label}</option>`)
         .join("");
-      sortSelect.value = this.state.shelfSort || "default";
+      shelfSortSelect.value = this.state.shelfSort || "default";
+    }
+
+    const libSortSelect = document.getElementById("library-sort-select");
+    if (libSortSelect) {
+      const libOptions = [
+        { value: "default", label: "Sort: Order Added" },
+        { value: "name-asc", label: "Sort: Name (A–Z)" },
+        { value: "name-desc", label: "Sort: Name (Z–A)" },
+        { value: "date-added", label: "Sort: Date Added" },
+        { value: "count-desc", label: "Sort: Most Books" },
+      ];
+      libSortSelect.innerHTML = libOptions
+        .map((o) => `<option value="${o.value}">${o.label}</option>`)
+        .join("");
+      libSortSelect.value = this.state.librarySort || "default";
     }
   }
 
   #syncShelfMap(records) {
     this.shelves.clear();
-    for (const rec of records) {
-      this.shelves.set(rec.category, rec);
-    }
+    records.forEach((rec, shelfIdx) => {
+      const baseTs = Number(rec.createdAt || rec.updatedAt || 1700000000000 + shelfIdx * 1000);
+      const normalizedBooks = (rec.books || []).map((b, bIdx) => ({
+        ...b,
+        addedAt: Number(b.addedAt || baseTs + bIdx * 10),
+      }));
+      this.shelves.set(rec.category, {
+        ...rec,
+        createdAt: baseTs,
+        books: normalizedBooks,
+      });
+    });
     if (!this.shelves.has(this.state.activeShelf)) {
       this.state.activeShelf = this.#getPreferredShelf();
     }
@@ -621,7 +711,10 @@ class BookKeeperApp {
     // Header & Drawers
     document.getElementById("header-title").addEventListener("click", () => this.navigate("library"));
     document.getElementById("btn-open-menu").addEventListener("click", () => this.openDrawer("left"));
-    document.getElementById("btn-open-settings").addEventListener("click", () => this.openDrawer("right"));
+    document.getElementById("btn-open-settings").addEventListener("click", () => {
+      this.state.settingsSection = null;
+      this.openDrawer("right");
+    });
     document.getElementById("btn-close-left-drawer").addEventListener("click", () => this.closeDrawers());
     document.getElementById("btn-close-right-drawer").addEventListener("click", () => this.closeDrawers());
     document.getElementById("drawer-backdrop").addEventListener("click", () => this.closeDrawers());
@@ -806,6 +899,7 @@ class BookKeeperApp {
         description: "",
         rating: 0,
         notes: "",
+        addedAt: Date.now(),
       };
       e.target.reset();
       this.state.manualCoverDataUrl = "";
@@ -919,12 +1013,6 @@ class BookKeeperApp {
       e.target.value = "";
     });
 
-    document.getElementById("pref-default-shelf")?.addEventListener("change", async (e) => {
-      this.prefs.defaultShelf = e.target.value;
-      if (e.target.value) this.prefs.lastUsedShelf = e.target.value;
-      await this.#savePrefs();
-    });
-
     document.getElementById("pref-sound-toggle").addEventListener("change", async (e) => {
       this.prefs.soundEnabled = e.target.checked;
       await this.#savePrefs();
@@ -974,6 +1062,9 @@ class BookKeeperApp {
   }
 
   openDrawer(side) {
+    if (side === "right") {
+      this.state.settingsSection = null;
+    }
     this.renderDrawers();
     document.getElementById("drawer-backdrop").classList.remove("is-hidden");
     document.getElementById(`${side}-drawer`).classList.add("is-open");
@@ -1039,6 +1130,8 @@ class BookKeeperApp {
       entries.sort(([a], [b]) => a.localeCompare(b));
     } else if (this.state.librarySort === "name-desc") {
       entries.sort(([a], [b]) => b.localeCompare(a));
+    } else if (this.state.librarySort === "date-added") {
+      entries.sort(([, shelfA], [, shelfB]) => Number(shelfB.createdAt || 0) - Number(shelfA.createdAt || 0));
     } else if (this.state.librarySort === "count-desc") {
       entries.sort(([, shelfA], [, shelfB]) => (shelfB.books?.length || 0) - (shelfA.books?.length || 0));
     }
@@ -1216,7 +1309,6 @@ class BookKeeperApp {
     await this.repo.deleteShelf(cat);
     this.shelves.delete(cat);
     if (this.prefs.lastUsedShelf === cat) this.prefs.lastUsedShelf = "";
-    if (this.prefs.defaultShelf === cat) this.prefs.defaultShelf = "";
     if (this.state.activeShelf === cat) {
       this.state.activeShelf = this.#getPreferredShelf();
     }
@@ -1225,13 +1317,22 @@ class BookKeeperApp {
     this.showToast(`Deleted "${cat}"`);
   }
 
+  #countBookAcrossShelves(book) {
+    return this.findAllBookLocations(book).length;
+  }
+
   renderShelfDetail() {
-    this.#ensureShelfSortOptions();
+    this.#ensureSortSelectOptions();
 
     const shelf = this.shelves.get(this.state.activeShelf);
     if (!shelf) return;
 
     document.getElementById("shelf-detail-title").textContent = shelf.category;
+    const sortSelect = document.getElementById("shelf-sort-select");
+    if (sortSelect && sortSelect.value !== this.state.shelfSort) {
+      sortSelect.value = this.state.shelfSort;
+    }
+
     const editBtn = document.getElementById("btn-toggle-shelf-edit");
     editBtn.classList.toggle("is-active", this.state.shelfEditMode);
     editBtn.textContent = this.state.shelfEditMode ? "Done" : "Edit";
@@ -1256,8 +1357,10 @@ class BookKeeperApp {
       books.sort((a, b) => a.author.localeCompare(b.author));
     } else if (this.state.shelfSort === "author-desc") {
       books.sort((a, b) => b.author.localeCompare(a.author));
-    } else if (this.state.shelfSort === "isbn") {
-      books.sort((a, b) => (a.isbn13 || a.isbn10).localeCompare(b.isbn13 || b.isbn10));
+    } else if (this.state.shelfSort === "date-added") {
+      books.sort((a, b) => Number(b.addedAt || 0) - Number(a.addedAt || 0));
+    } else if (this.state.shelfSort === "most-books") {
+      books.sort((a, b) => this.#countBookAcrossShelves(b) - this.#countBookAcrossShelves(a));
     }
 
     const rowsContainer = document.getElementById("shelf-rows-container");
@@ -1702,7 +1805,19 @@ class BookKeeperApp {
   }
 
   renderDrawers() {
+    this.#ensureSettingsMenuStructure();
     const categories = [...this.shelves.keys()];
+
+    const rootMenu = document.getElementById("settings-root-menu");
+    const panelsWrap = document.getElementById("settings-section-panels");
+    if (rootMenu && panelsWrap) {
+      const activeSection = this.state.settingsSection;
+      rootMenu.classList.toggle("is-hidden", Boolean(activeSection));
+      panelsWrap.classList.toggle("is-hidden", !activeSection);
+      panelsWrap.querySelectorAll("[data-settings-panel]").forEach((panel) => {
+        panel.classList.toggle("is-hidden", panel.dataset.settingsPanel !== activeSection);
+      });
+    }
 
     const jumpList = document.getElementById("quick-shelf-jump-list");
     jumpList.innerHTML =
@@ -1734,14 +1849,6 @@ class BookKeeperApp {
         : categories.map((cat) => `<option value="${this.#escapeAttr(cat)}">${this.#escapeHtml(cat)}</option>`).join("");
 
     document.getElementById("export-single-shelf-select").innerHTML = optionsHtml;
-    const defaultSelect = document.getElementById("pref-default-shelf");
-    if (defaultSelect) {
-      defaultSelect.innerHTML = optionsHtml;
-      const selectedPref = this.#getPreferredShelf();
-      if (selectedPref && this.shelves.has(selectedPref)) {
-        defaultSelect.value = selectedPref;
-      }
-    }
 
     document.getElementById("pref-sound-toggle").checked = Boolean(this.prefs.soundEnabled);
     document.getElementById("pref-vibrate-toggle").checked = Boolean(this.prefs.vibrateEnabled);
@@ -1907,7 +2014,6 @@ class BookKeeperApp {
         return false;
       };
 
-      // 1. Fast Hardware-Accelerated Native BarcodeDetector
       if ("BarcodeDetector" in window) {
         const detector = new window.BarcodeDetector({
           formats: ["ean_13", "ean_8", "upc_a", "upc_e"],
@@ -1931,7 +2037,6 @@ class BookKeeperApp {
         return;
       }
 
-      // 2. Fallback to ZXing for browsers without native BarcodeDetector
       if (!window.ZXing?.BrowserMultiFormatReader) {
         this.showToast("Barcode scanner unavailable. Enter ISBN below.");
         this.stopCamera();
@@ -2140,6 +2245,7 @@ class BookKeeperApp {
       description: stripHtmlToText(book.description || ""),
       rating: shared.rating || (typeof book.rating === "number" ? book.rating : 0),
       notes: shared.notes || (typeof book.notes === "string" ? book.notes : ""),
+      addedAt: Number(book.addedAt || Date.now()),
     };
   }
 
@@ -2151,7 +2257,7 @@ class BookKeeperApp {
   async addBookToShelf(category, book) {
     let shelf = this.shelves.get(category);
     if (!shelf) {
-      shelf = { category, books: [], updatedAt: Date.now() };
+      shelf = { category, books: [], createdAt: Date.now(), updatedAt: Date.now() };
       this.shelves.set(category, shelf);
     }
     if (!this.findBookInShelf(category, book)) {
@@ -2223,7 +2329,8 @@ class BookKeeperApp {
         this.showToast(`Shelf "${trimmed}" already exists.`);
         return;
       }
-      const record = { category: trimmed, books: [], updatedAt: Date.now() };
+      const now = Date.now();
+      const record = { category: trimmed, books: [], createdAt: now, updatedAt: now };
       this.shelves.set(trimmed, record);
       this.renderAll();
       await this.repo.saveShelf(record);
@@ -2243,7 +2350,12 @@ class BookKeeperApp {
         return;
       }
       const existing = this.shelves.get(oldCategory);
-      const updated = { category: trimmed, books: existing.books, updatedAt: Date.now() };
+      const updated = {
+        category: trimmed,
+        books: existing.books,
+        createdAt: existing.createdAt ?? Date.now(),
+        updatedAt: Date.now(),
+      };
       this.shelves.delete(oldCategory);
       this.shelves.set(trimmed, updated);
       if (this.state.activeShelf === oldCategory) {
@@ -2291,13 +2403,14 @@ class BookKeeperApp {
 
       for (const [category, books] of Object.entries(parsed)) {
         if (!Array.isArray(books)) continue;
-        const existing = this.shelves.get(category) || { category, books: [], updatedAt: Date.now() };
+        const now = Date.now();
+        const existing = this.shelves.get(category) || { category, books: [], createdAt: now, updatedAt: now };
         const seenKeys = new Set(
           existing.books.map((b) => normalizeIsbn(b.isbn13 || b.isbn10) || b.title.toLowerCase())
         );
 
-        for (const rawBook of books) {
-          if (!rawBook?.title) continue;
+        books.forEach((rawBook, i) => {
+          if (!rawBook?.title) return;
           const key = normalizeIsbn(rawBook.isbn13 || rawBook.isbn10) || rawBook.title.toLowerCase();
           if (!seenKeys.has(key)) {
             existing.books.push({
@@ -2309,10 +2422,11 @@ class BookKeeperApp {
               description: stripHtmlToText(String(rawBook.description || "")),
               rating: typeof rawBook.rating === "number" ? rawBook.rating : 0,
               notes: String(rawBook.notes || ""),
+              addedAt: Number(rawBook.addedAt || now + i),
             });
             seenKeys.add(key);
           }
-        }
+        });
 
         await this.repo.saveShelf(existing);
         this.shelves.set(category, existing);
