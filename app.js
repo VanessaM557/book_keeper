@@ -19,6 +19,7 @@ const SPLASH_DURATION_MS = 2000;
 const BOOKSCOUTER_SEARCH_URL = "https://api.bookscouter.com/v4/search/new";
 
 const DEFAULT_PREFS = {
+  defaultShelf: "",
   lastUsedShelf: "",
   soundEnabled: true,
   vibrateEnabled: true,
@@ -100,8 +101,8 @@ class ShelfRepository {
     return new Promise((resolve) => {
       const tx = db.transaction(STORE_PREFS, "readwrite");
       tx.objectStore(STORE_PREFS).put({ id: "user_prefs", value: { ...prefs } });
-      req.onsuccess = () => resolve();
-      req.onerror = () => resolve();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
     });
   }
 
@@ -161,7 +162,7 @@ const Artwork = {
   },
 
   coolCapybara() {
-    return `<img src="./coolCapy.png" alt="Cool Capybara saying cool find!" class="capy-art capy-cool" style="width:auto;max-width:310px;max-height:280px;height:265px;object-fit:contain;display:block;margin:2px auto;" />`;
+    return `<img src="./coolCapy.png" alt="Cool Capybara saying cool find!" class="capy-art capy-cool" />`;
   },
 
   blueBookFallback() {
@@ -332,8 +333,6 @@ class BookKeeperApp {
       activeBook: null,
       detailShelfCategory: "",
       detailBookIndex: -1,
-      checklistSearch: "",
-      settingsSection: null, // null = 3-option menu; "shelves" | "prefs" | "data"
     };
   }
 
@@ -346,27 +345,20 @@ class BookKeeperApp {
       // Ignore restricted localStorage
     }
     const storedDb = await this.repo.getPrefs();
-    const merged = {
+    return {
       ...DEFAULT_PREFS,
       ...(storedDb || {}),
       ...(storedLocal || {}),
     };
-    delete merged.defaultShelf;
-    return merged;
   }
 
   async #savePrefs() {
-    const cleanPrefs = {
-      lastUsedShelf: this.prefs.lastUsedShelf || "",
-      soundEnabled: Boolean(this.prefs.soundEnabled),
-      vibrateEnabled: Boolean(this.prefs.vibrateEnabled),
-    };
     try {
-      localStorage.setItem(PREFS_KEY, JSON.stringify(cleanPrefs));
+      localStorage.setItem(PREFS_KEY, JSON.stringify(this.prefs));
     } catch {
       // Ignore restricted localStorage
     }
-    await this.repo.savePrefs(cleanPrefs);
+    await this.repo.savePrefs(this.prefs);
   }
 
   async #rememberShelf(category) {
@@ -380,41 +372,13 @@ class BookKeeperApp {
     if (this.prefs.lastUsedShelf && this.shelves.has(this.prefs.lastUsedShelf)) {
       return this.prefs.lastUsedShelf;
     }
+    if (this.prefs.defaultShelf && this.shelves.has(this.prefs.defaultShelf)) {
+      return this.prefs.defaultShelf;
+    }
     if (this.state.activeShelf && this.shelves.has(this.state.activeShelf)) {
       return this.state.activeShelf;
     }
     return this.shelves.size > 0 ? [...this.shelves.keys()][0] : "";
-  }
-
-  #getMostRecentShelf() {
-    if (this.prefs.lastUsedShelf && this.shelves.has(this.prefs.lastUsedShelf)) {
-      return this.prefs.lastUsedShelf;
-    }
-    let latestCat = "";
-    let latestTime = -1;
-    for (const [cat, shelf] of this.shelves.entries()) {
-      const ts = Number(shelf?.updatedAt || 0);
-      if (ts > latestTime) {
-        latestTime = ts;
-        latestCat = cat;
-      }
-    }
-    if (latestCat) return latestCat;
-    return this.#getPreferredShelf();
-  }
-
-  #getOrderedChecklistCategories(ownedSet = new Set()) {
-    const recentShelf = this.#getMostRecentShelf();
-    const categories = [...this.shelves.keys()];
-    return categories.sort((a, b) => {
-      if (a === recentShelf && b !== recentShelf) return -1;
-      if (b === recentShelf && a !== recentShelf) return 1;
-      const aOwned = ownedSet.has(a);
-      const bOwned = ownedSet.has(b);
-      if (aOwned && !bOwned) return -1;
-      if (bOwned && !aOwned) return 1;
-      return 0;
-    });
   }
 
   async init() {
@@ -428,7 +392,6 @@ class BookKeeperApp {
     this.#ensureBookDetailView();
     this.#ensurePhotoCaptureInputs();
     this.#ensureMultiShelfResultUi();
-    this.#ensureSettingsThreeMenuUi();
     this.#mountStaticIllustrations();
     this.#bindEvents();
     this.renderAll();
@@ -448,8 +411,7 @@ class BookKeeperApp {
     ];
 
     const existingValues = new Set([...sortSelect.options].map((o) => o.value));
-    const missing = desired.filter((d) => !existingValues.has(d.value));
-    if (missing.length > 0) {
+    if (desired.some((d) => !existingValues.has(d.value))) {
       sortSelect.innerHTML = desired
         .map((opt) => `<option value="${opt.value}">${opt.label}</option>`)
         .join("");
@@ -465,210 +427,6 @@ class BookKeeperApp {
     if (!this.shelves.has(this.state.activeShelf)) {
       this.state.activeShelf = this.#getPreferredShelf();
     }
-  }
-
-  #removeDefaultShelfControl(root) {
-    const defSelect = root?.querySelector("#pref-default-shelf");
-    if (!defSelect) return;
-
-    const labelEl =
-      root.querySelector('label[for="pref-default-shelf"]') ||
-      (defSelect.previousElementSibling?.tagName === "LABEL" ? defSelect.previousElementSibling : null);
-
-    if (labelEl) labelEl.remove();
-
-    const rowWrapper = defSelect.parentElement;
-    defSelect.remove();
-
-    if (
-      rowWrapper &&
-      rowWrapper.children.length === 0 &&
-      !rowWrapper.classList.contains("drawer-section") &&
-      !rowWrapper.classList.contains("drawer-body")
-    ) {
-      rowWrapper.remove();
-    }
-  }
-
-  #ensureSettingsThreeMenuUi() {
-    const rightDrawerBody = document.querySelector("#right-drawer .drawer-body");
-    if (!rightDrawerBody) return;
-
-    this.#removeDefaultShelfControl(rightDrawerBody);
-
-    let menuEl = document.getElementById("settings-three-menu");
-    let subPanelEl = document.getElementById("settings-subpanel");
-    let shelvesPanel = document.getElementById("settings-panel-shelves");
-    let prefsPanel = document.getElementById("settings-panel-prefs");
-    let dataPanel = document.getElementById("settings-panel-data");
-
-    if (!menuEl || !subPanelEl) {
-      menuEl = document.createElement("div");
-      menuEl.id = "settings-three-menu";
-      menuEl.className = "drawer-section";
-      menuEl.style.gap = "10px";
-      menuEl.innerHTML = `
-        <button type="button" id="btn-settings-opt-shelves" class="outline-pill-btn full-width" style="height:44px;border-radius:12px;">
-          Manage Shelves
-        </button>
-        <button type="button" id="btn-settings-opt-prefs" class="outline-pill-btn full-width" style="height:44px;border-radius:12px;">
-          Scanner &amp; App Preferences
-        </button>
-        <button type="button" id="btn-settings-opt-data" class="outline-pill-btn full-width" style="height:44px;border-radius:12px;">
-          Import/Export &amp; Data Clearing
-        </button>
-      `;
-
-      subPanelEl = document.createElement("div");
-      subPanelEl.id = "settings-subpanel";
-      subPanelEl.className = "drawer-section is-hidden";
-      subPanelEl.innerHTML = `
-        <button type="button" id="btn-settings-back" class="outline-pill-btn" style="align-self:flex-start;margin-bottom:4px;">
-          &larr; Settings Menu
-        </button>
-        <div id="settings-subpanel-content" class="drawer-section"></div>
-      `;
-
-      shelvesPanel = document.createElement("div");
-      shelvesPanel.id = "settings-panel-shelves";
-      shelvesPanel.className = "drawer-section";
-
-      prefsPanel = document.createElement("div");
-      prefsPanel.id = "settings-panel-prefs";
-      prefsPanel.className = "drawer-section";
-
-      dataPanel = document.createElement("div");
-      dataPanel.id = "settings-panel-data";
-      dataPanel.className = "drawer-section";
-
-      const versionEl = rightDrawerBody.querySelector(".version-note");
-      const subContent = subPanelEl.querySelector("#settings-subpanel-content");
-      subContent.append(shelvesPanel, prefsPanel, dataPanel);
-
-      rightDrawerBody.insertBefore(menuEl, versionEl || null);
-      rightDrawerBody.insertBefore(subPanelEl, versionEl || null);
-
-      document.getElementById("btn-settings-opt-shelves")?.addEventListener("click", () => {
-        this.state.settingsSection = "shelves";
-        this.renderSettingsThreeMenu();
-      });
-      document.getElementById("btn-settings-opt-prefs")?.addEventListener("click", () => {
-        this.state.settingsSection = "prefs";
-        this.renderSettingsThreeMenu();
-      });
-      document.getElementById("btn-settings-opt-data")?.addEventListener("click", () => {
-        this.state.settingsSection = "data";
-        this.renderSettingsThreeMenu();
-      });
-      document.getElementById("btn-settings-back")?.addEventListener("click", () => {
-        this.state.settingsSection = null;
-        this.renderSettingsThreeMenu();
-      });
-    }
-
-    const moveNodeWithLabel = (node, targetPanel) => {
-      if (!node || !targetPanel) return;
-      const prev = node.previousElementSibling;
-      if (
-        prev &&
-        prev.tagName === "LABEL" &&
-        !targetPanel.contains(prev) &&
-        !prev.contains(menuEl) &&
-        !prev.contains(subPanelEl)
-      ) {
-        targetPanel.appendChild(prev);
-      }
-      targetPanel.appendChild(node);
-    };
-
-    const ensureSectionHeading = (targetPanel, headingText) => {
-      if (!targetPanel) return;
-      let heading = targetPanel.querySelector(".drawer-label[data-subpanel-heading]");
-      if (!heading) {
-        heading = document.createElement("div");
-        heading.className = "drawer-label";
-        heading.dataset.subpanelHeading = "true";
-        heading.textContent = headingText;
-        targetPanel.prepend(heading);
-      }
-    };
-
-    ensureSectionHeading(shelvesPanel, "Manage Shelves");
-    moveNodeWithLabel(document.getElementById("manage-shelves-list"), shelvesPanel);
-    moveNodeWithLabel(document.getElementById("btn-settings-new-shelf"), shelvesPanel);
-
-    ensureSectionHeading(prefsPanel, "Scanner & App Preferences");
-    for (const toggleId of ["pref-sound-toggle", "pref-vibrate-toggle"]) {
-      const toggleEl = document.getElementById(toggleId);
-      if (!toggleEl) continue;
-      const toggleRow =
-        toggleEl.closest(".toggle-row, .pref-row, .checkbox-row, .pref-toggle") ||
-        (toggleEl.parentElement?.tagName === "LABEL" ? toggleEl.parentElement : null);
-      if (toggleRow) {
-        prefsPanel.appendChild(toggleRow);
-      } else {
-        moveNodeWithLabel(toggleEl, prefsPanel);
-      }
-    }
-
-    ensureSectionHeading(dataPanel, "Backup & Restore (JSON)");
-    moveNodeWithLabel(document.getElementById("btn-export-full"), dataPanel);
-    const exportSingleBtn = document.getElementById("btn-export-single");
-    const exportSingleSelect = document.getElementById("export-single-shelf-select");
-    if (exportSingleSelect && exportSingleBtn && exportSingleSelect.parentElement === exportSingleBtn.parentElement) {
-      const pairRow = exportSingleBtn.parentElement;
-      if (pairRow && pairRow !== rightDrawerBody && pairRow !== dataPanel && pairRow.children.length <= 3) {
-        dataPanel.appendChild(pairRow);
-      } else {
-        dataPanel.append(exportSingleSelect, exportSingleBtn);
-      }
-    } else {
-      moveNodeWithLabel(exportSingleSelect, dataPanel);
-      moveNodeWithLabel(exportSingleBtn, dataPanel);
-    }
-
-    const importFileInput = document.getElementById("import-json-file");
-    if (importFileInput) {
-      const importTrigger =
-        importFileInput.previousElementSibling?.tagName === "LABEL"
-          ? importFileInput.previousElementSibling
-          : rightDrawerBody.querySelector(`label[for="${importFileInput.id}"]`);
-      if (importTrigger) dataPanel.appendChild(importTrigger);
-      dataPanel.appendChild(importFileInput);
-    }
-    moveNodeWithLabel(document.getElementById("btn-clear-all-data"), dataPanel);
-
-    for (const sec of [...rightDrawerBody.querySelectorAll(":scope > .drawer-section")]) {
-      if (sec === menuEl || sec === subPanelEl) continue;
-      const hasInteractive = sec.querySelector("button, input, select, #manage-shelves-list");
-      if (!hasInteractive) {
-        sec.remove();
-      }
-    }
-  }
-
-  renderSettingsThreeMenu() {
-    this.#ensureSettingsThreeMenuUi();
-    const menuEl = document.getElementById("settings-three-menu");
-    const subPanelEl = document.getElementById("settings-subpanel");
-    const shelvesPanel = document.getElementById("settings-panel-shelves");
-    const prefsPanel = document.getElementById("settings-panel-prefs");
-    const dataPanel = document.getElementById("settings-panel-data");
-
-    if (!menuEl || !subPanelEl) return;
-
-    const section = this.state.settingsSection;
-    if (!section) {
-      menuEl.classList.remove("is-hidden");
-      subPanelEl.classList.add("is-hidden");
-      return;
-    }
-
-    menuEl.classList.add("is-hidden");
-    subPanelEl.classList.remove("is-hidden");
-    shelvesPanel?.classList.toggle("is-hidden", section !== "shelves");
-    prefsPanel?.classList.toggle("is-hidden", section !== "prefs");
-    dataPanel?.classList.toggle("is-hidden", section !== "data");
   }
 
   #ensurePhotoCaptureInputs() {
@@ -697,34 +455,12 @@ class BookKeeperApp {
     const picker = document.getElementById("existing-shelf-picker");
     if (!picker) return;
 
-    let searchInput = document.getElementById("multi-shelf-search");
-    if (!searchInput) {
-      searchInput = document.createElement("input");
-      searchInput.type = "search";
-      searchInput.id = "multi-shelf-search";
-      searchInput.className = "text-input multi-shelf-search";
-      searchInput.placeholder = "Search shelves...";
-      searchInput.autocomplete = "off";
-      searchInput.style.marginBottom = "8px";
-      picker.insertBefore(searchInput, picker.firstChild);
-
-      searchInput.addEventListener("input", (e) => {
-        this.state.checklistSearch = e.target.value;
-        this.#filterMultiShelfChecklistRows();
-      });
-    }
-
     let checklist = document.getElementById("multi-shelf-checklist");
     if (!checklist) {
       checklist = document.createElement("div");
       checklist.id = "multi-shelf-checklist";
       checklist.className = "multi-shelf-checklist";
-      checklist.style.maxHeight = "216px";
-      checklist.style.overflowY = "auto";
-      searchInput.insertAdjacentElement("afterend", checklist);
-    } else {
-      checklist.style.maxHeight = "216px";
-      checklist.style.overflowY = "auto";
+      picker.insertBefore(checklist, picker.firstChild);
     }
 
     const selectEl = document.getElementById("existing-shelf-select");
@@ -752,16 +488,6 @@ class BookKeeperApp {
         ownedFlow.appendChild(manageBtn);
       }
     }
-  }
-
-  #filterMultiShelfChecklistRows() {
-    const checklist = document.getElementById("multi-shelf-checklist");
-    if (!checklist) return;
-    const q = (this.state.checklistSearch || "").trim().toLowerCase();
-    checklist.querySelectorAll(".multi-shelf-option").forEach((label) => {
-      const name = (label.querySelector(".multi-shelf-name")?.textContent || "").toLowerCase();
-      label.classList.toggle("is-hidden", Boolean(q) && !name.includes(q));
-    });
   }
 
   #ensureBookDetailView() {
@@ -802,7 +528,7 @@ class BookKeeperApp {
               <option value="selected">Select specific shelves...</option>
             </select>
 
-            <div id="detail-edit-shelf-picker" class="multi-shelf-checklist is-hidden" style="margin-top:8px;max-height:216px;overflow-y:auto;"></div>
+            <div id="detail-edit-shelf-picker" class="multi-shelf-checklist is-hidden" style="margin-top:8px;"></div>
 
             <div class="cover-capture-actions" style="display:flex;gap:8px;margin:8px 0;">
               <button type="button" id="btn-detail-camera" class="outline-pill-btn">Use Camera</button>
@@ -855,9 +581,8 @@ class BookKeeperApp {
 
     const matchingCats = new Set(this.findAllBookLocations(book).map((m) => m.category));
     matchingCats.add(this.state.detailShelfCategory);
-    const orderedCats = this.#getOrderedChecklistCategories(matchingCats);
 
-    picker.innerHTML = orderedCats
+    picker.innerHTML = [...this.shelves.keys()]
       .map(
         (cat) => `
         <label class="multi-shelf-option">
@@ -881,11 +606,7 @@ class BookKeeperApp {
     if (cashSlot) cashSlot.innerHTML = Artwork.moneyCapybara();
 
     const coolSlot = document.getElementById("capy-cool-slot");
-    if (coolSlot) {
-      coolSlot.style.minHeight = "265px";
-      coolSlot.style.padding = "6px 0 2px";
-      coolSlot.innerHTML = Artwork.coolCapybara();
-    }
+    if (coolSlot) coolSlot.innerHTML = Artwork.coolCapybara();
 
     const barcodeEl = document.getElementById("barcode-placeholder");
     if (barcodeEl) {
@@ -1156,9 +877,6 @@ class BookKeeperApp {
       const picker = document.getElementById("existing-shelf-picker");
       const willShow = picker.classList.contains("is-hidden");
       if (willShow) {
-        this.state.checklistSearch = "";
-        const searchEl = document.getElementById("multi-shelf-search");
-        if (searchEl) searchEl.value = "";
         this.renderMultiShelfChecklist();
       }
       picker.classList.toggle("is-hidden", !willShow);
@@ -1201,6 +919,12 @@ class BookKeeperApp {
       e.target.value = "";
     });
 
+    document.getElementById("pref-default-shelf")?.addEventListener("change", async (e) => {
+      this.prefs.defaultShelf = e.target.value;
+      if (e.target.value) this.prefs.lastUsedShelf = e.target.value;
+      await this.#savePrefs();
+    });
+
     document.getElementById("pref-sound-toggle").addEventListener("change", async (e) => {
       this.prefs.soundEnabled = e.target.checked;
       await this.#savePrefs();
@@ -1239,9 +963,6 @@ class BookKeeperApp {
 
     if (screen === "library") this.renderLibrary();
     if (screen === "shelf") {
-      if (!this.state.activeShelf || !this.shelves.has(this.state.activeShelf)) {
-        this.state.activeShelf = this.#getPreferredShelf();
-      }
       if (this.state.activeShelf) await this.#rememberShelf(this.state.activeShelf);
       this.renderShelfDetail();
     }
@@ -1253,9 +974,6 @@ class BookKeeperApp {
   }
 
   openDrawer(side) {
-    if (side === "right") {
-      this.state.settingsSection = null;
-    }
     this.renderDrawers();
     document.getElementById("drawer-backdrop").classList.remove("is-hidden");
     document.getElementById(`${side}-drawer`).classList.add("is-open");
@@ -1361,7 +1079,7 @@ class BookKeeperApp {
         }
 
         return `
-          <article class="library-shelf-card" data-open-shelf="${this.#escapeAttr(category)}" style="cursor:pointer;touch-action:manipulation;">
+          <article class="library-shelf-card" data-open-shelf="${this.#escapeAttr(category)}" style="cursor:pointer;">
             <div class="shelf-props-layer">${propsHtml}</div>
             <div class="plank-unit">
               <div class="plank-top"></div>
@@ -1381,12 +1099,12 @@ class BookKeeperApp {
       })
       .join("");
 
-    const LONG_PRESS_MS = 580;
+    const LONG_PRESS_MS = 520;
 
     container.querySelectorAll("[data-open-shelf]").forEach((card) => {
       const category = card.dataset.openShelf;
       let pressTimer = null;
-      let suppressNextClick = false;
+      let longPressTriggered = false;
       let startX = 0;
       let startY = 0;
 
@@ -1399,12 +1117,12 @@ class BookKeeperApp {
 
       card.addEventListener("pointerdown", (e) => {
         if (e.button !== undefined && e.button !== 0) return;
-        suppressNextClick = false;
+        longPressTriggered = false;
         startX = e.clientX;
         startY = e.clientY;
         clearPressTimer();
         pressTimer = setTimeout(() => {
-          suppressNextClick = true;
+          longPressTriggered = true;
           if (this.prefs.vibrateEnabled && navigator.vibrate) {
             navigator.vibrate(40);
           }
@@ -1414,30 +1132,29 @@ class BookKeeperApp {
 
       card.addEventListener("pointermove", (e) => {
         if (!pressTimer) return;
-        if (Math.abs(e.clientX - startX) > 14 || Math.abs(e.clientY - startY) > 14) {
+        if (Math.abs(e.clientX - startX) > 12 || Math.abs(e.clientY - startY) > 12) {
           clearPressTimer();
         }
       });
 
       card.addEventListener("pointerup", clearPressTimer);
       card.addEventListener("pointercancel", clearPressTimer);
-
       card.addEventListener("contextmenu", (e) => {
         e.preventDefault();
         clearPressTimer();
-        suppressNextClick = true;
+        longPressTriggered = true;
         this.openShelfActionsModal(category);
       });
 
       card.addEventListener("click", async () => {
         clearPressTimer();
-        if (suppressNextClick) {
-          suppressNextClick = false;
+        if (longPressTriggered) {
+          longPressTriggered = false;
           return;
         }
-        this.state.activeShelf = category;
+        await this.#rememberShelf(category);
         this.state.shelfEditMode = false;
-        await this.navigate("shelf");
+        this.navigate("shelf");
       });
     });
   }
@@ -1499,6 +1216,7 @@ class BookKeeperApp {
     await this.repo.deleteShelf(cat);
     this.shelves.delete(cat);
     if (this.prefs.lastUsedShelf === cat) this.prefs.lastUsedShelf = "";
+    if (this.prefs.defaultShelf === cat) this.prefs.defaultShelf = "";
     if (this.state.activeShelf === cat) {
       this.state.activeShelf = this.#getPreferredShelf();
     }
@@ -1510,22 +1228,10 @@ class BookKeeperApp {
   renderShelfDetail() {
     this.#ensureShelfSortOptions();
 
-    let shelf = this.shelves.get(this.state.activeShelf);
-    if (!shelf && this.shelves.size > 0) {
-      const fallbackCat = this.#getPreferredShelf();
-      if (fallbackCat && this.shelves.has(fallbackCat)) {
-        this.state.activeShelf = fallbackCat;
-        shelf = this.shelves.get(fallbackCat);
-      }
-    }
+    const shelf = this.shelves.get(this.state.activeShelf);
     if (!shelf) return;
 
     document.getElementById("shelf-detail-title").textContent = shelf.category;
-    const sortSelect = document.getElementById("shelf-sort-select");
-    if (sortSelect && sortSelect.value !== this.state.shelfSort) {
-      sortSelect.value = this.state.shelfSort;
-    }
-
     const editBtn = document.getElementById("btn-toggle-shelf-edit");
     editBtn.classList.toggle("is-active", this.state.shelfEditMode);
     editBtn.textContent = this.state.shelfEditMode ? "Done" : "Edit";
@@ -1567,29 +1273,14 @@ class BookKeeperApp {
           const originalIdx = shelf.books.indexOf(book);
           const coverSrc = book.image || fallbackCover;
           return `
-            <div
-              class="book-tile"
-              data-book-idx="${originalIdx}"
-              role="button"
-              tabindex="0"
-              style="cursor:pointer;touch-action:manipulation;min-width:0;display:flex;flex-direction:column;align-items:center;"
-            >
+            <div class="book-tile" data-book-idx="${originalIdx}" role="button" tabindex="0" style="cursor:pointer;">
               ${
                 this.state.shelfEditMode
                   ? `<button type="button" class="book-delete-badge" data-del-idx="${originalIdx}" aria-label="Delete book">&times;</button>`
                   : ""
               }
-              <img
-                class="book-cover-img"
-                src="${this.#escapeAttr(coverSrc)}"
-                alt="${this.#escapeAttr(book.title)}"
-                style="pointer-events:none;"
-                onerror="this.src='${fallbackCover}'"
-              />
-              <span
-                class="book-tile-caption"
-                style="pointer-events:none;white-space:normal;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;text-overflow:clip;line-height:1.22;font-size:0.75rem;max-width:100%;word-break:break-word;text-align:center;"
-              >${this.#escapeHtml(book.title)}</span>
+              <img class="book-cover-img" src="${this.#escapeAttr(coverSrc)}" alt="${this.#escapeAttr(book.title)}" onerror="this.src='${fallbackCover}'" />
+              <span class="book-tile-caption" style="white-space:normal;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;line-height:1.22;font-size:0.75rem;">${this.#escapeHtml(book.title)}</span>
             </div>
           `;
         })
@@ -1597,7 +1288,7 @@ class BookKeeperApp {
 
       rowsHtml += `
         <div class="shelf-book-row">
-          <div class="shelf-books-grid" style="gap:8px;padding-left:6px;padding-right:6px;">${tilesHtml}</div>
+          <div class="shelf-books-grid">${tilesHtml}</div>
           <div class="plank-unit">
             <div class="plank-top"></div>
             <div class="plank-front"></div>
@@ -1624,36 +1315,11 @@ class BookKeeperApp {
     });
 
     rowsContainer.querySelectorAll("[data-book-idx]").forEach((tile) => {
-      const idx = Number(tile.dataset.bookIdx);
-      let handledByPointer = false;
-
-      tile.addEventListener("pointerup", (e) => {
-        if (this.state.shelfEditMode) return;
-        if (e.target.closest("[data-del-idx]")) return;
-        if (e.button !== undefined && e.button !== 0) return;
-        handledByPointer = true;
-        setTimeout(() => {
-          handledByPointer = false;
-        }, 250);
-        this.openShelfBookDetail(shelf.category, idx);
-      });
-
       tile.addEventListener("click", (e) => {
         if (this.state.shelfEditMode) return;
         if (e.target.closest("[data-del-idx]")) return;
-        if (handledByPointer) {
-          handledByPointer = false;
-          return;
-        }
+        const idx = Number(tile.dataset.bookIdx);
         this.openShelfBookDetail(shelf.category, idx);
-      });
-
-      tile.addEventListener("keydown", (e) => {
-        if (this.state.shelfEditMode) return;
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          this.openShelfBookDetail(shelf.category, idx);
-        }
       });
     });
   }
@@ -1676,7 +1342,7 @@ class BookKeeperApp {
 
     this.state.detailEditCoverDataUrl = book.image || "";
     this.toggleDetailEditForm(false);
-    await this.navigate("book-detail");
+    this.navigate("book-detail");
   }
 
   toggleDetailEditForm(show) {
@@ -1898,23 +1564,23 @@ class BookKeeperApp {
     const checklist = document.getElementById("multi-shelf-checklist");
     if (!checklist) return;
 
-    if (this.shelves.size === 0) {
+    const categories = [...this.shelves.keys()];
+    if (categories.length === 0) {
       checklist.innerHTML = `<div class="multi-shelf-empty">No shelves created yet.</div>`;
       return;
     }
 
     const currentMatches = this.findAllBookLocations(this.state.activeBook);
     const ownedSet = new Set(currentMatches.map((m) => m.category));
-    const recentShelf = this.#getMostRecentShelf();
-    const categories = this.#getOrderedChecklistCategories(ownedSet);
+    const preferred = this.#getPreferredShelf();
 
     let selectedSet;
     if (selectedOverride instanceof Set) {
       selectedSet = new Set(selectedOverride);
     } else if (ownedSet.size > 0) {
       selectedSet = new Set(ownedSet);
-    } else if (recentShelf && this.shelves.has(recentShelf)) {
-      selectedSet = new Set([recentShelf]);
+    } else if (preferred && this.shelves.has(preferred)) {
+      selectedSet = new Set([preferred]);
     } else {
       selectedSet = new Set();
     }
@@ -1923,23 +1589,15 @@ class BookKeeperApp {
       .map((cat) => {
         const isChecked = selectedSet.has(cat);
         const alreadyOwned = ownedSet.has(cat);
-        const isRecent = cat === recentShelf;
-        const badgeHtml = alreadyOwned
-          ? `<span class="multi-shelf-tag">${isRecent ? "Recent • In shelf" : "In shelf"}</span>`
-          : isRecent
-            ? `<span class="multi-shelf-tag">Recent</span>`
-            : "";
         return `
           <label class="multi-shelf-option">
             <input type="checkbox" value="${this.#escapeAttr(cat)}" ${isChecked ? "checked" : ""} />
             <span class="multi-shelf-name">${this.#escapeHtml(cat)}</span>
-            ${badgeHtml}
+            ${alreadyOwned ? `<span class="multi-shelf-tag">In shelf</span>` : ""}
           </label>
         `;
       })
       .join("");
-
-    this.#filterMultiShelfChecklistRows();
   }
 
   #getSelectedChecklistCategories() {
@@ -1966,8 +1624,6 @@ class BookKeeperApp {
     const ownedCategories = new Set(
       this.findAllBookLocations(this.state.activeBook).map((m) => m.category)
     );
-    const recentShelf = this.#getMostRecentShelf();
-    const orderedCategories = this.#getOrderedChecklistCategories(ownedCategories);
 
     titleEl.textContent = "Add to shelf / shelves";
     msgEl.textContent = `Check every shelf where "${this.state.activeBook.title}" belongs:`;
@@ -1975,41 +1631,17 @@ class BookKeeperApp {
     inputEl.classList.add("is-hidden");
 
     const pickerBox = document.createElement("div");
-    pickerBox.innerHTML = `
-      <input type="search" class="text-input multi-shelf-search" placeholder="Search shelves..." autocomplete="off" style="margin-bottom:8px;" />
-      <div class="multi-shelf-checklist" style="max-height:216px;overflow-y:auto;">
-        ${orderedCategories
-          .map((cat) => {
-            const isChecked =
-              ownedCategories.size > 0 ? ownedCategories.has(cat) : cat === recentShelf;
-            const alreadyOwned = ownedCategories.has(cat);
-            const isRecent = cat === recentShelf;
-            const badgeHtml = alreadyOwned
-              ? `<span class="multi-shelf-tag">${isRecent ? "Recent • In shelf" : "In shelf"}</span>`
-              : isRecent
-                ? `<span class="multi-shelf-tag">Recent</span>`
-                : "";
-            return `
-              <label class="multi-shelf-option">
-                <input type="checkbox" value="${this.#escapeAttr(cat)}" ${isChecked ? "checked" : ""} />
-                <span class="multi-shelf-name">${this.#escapeHtml(cat)}</span>
-                ${badgeHtml}
-              </label>
-            `;
-          })
-          .join("")}
-      </div>
-    `;
-
-    const modalSearch = pickerBox.querySelector("input[type='search']");
-    const modalList = pickerBox.querySelector(".multi-shelf-checklist");
-    modalSearch.addEventListener("input", () => {
-      const q = modalSearch.value.trim().toLowerCase();
-      modalList.querySelectorAll(".multi-shelf-option").forEach((opt) => {
-        const name = (opt.querySelector(".multi-shelf-name")?.textContent || "").toLowerCase();
-        opt.classList.toggle("is-hidden", Boolean(q) && !name.includes(q));
-      });
-    });
+    pickerBox.className = "multi-shelf-checklist";
+    pickerBox.innerHTML = [...this.shelves.keys()]
+      .map(
+        (cat) => `
+        <label class="multi-shelf-option">
+          <input type="checkbox" value="${this.#escapeAttr(cat)}" ${ownedCategories.has(cat) ? "checked" : ""} />
+          <span class="multi-shelf-name">${this.#escapeHtml(cat)}</span>
+        </label>
+      `
+      )
+      .join("");
 
     card.insertBefore(pickerBox, card.querySelector(".modal-actions"));
     modal.classList.remove("is-hidden");
@@ -2022,7 +1654,7 @@ class BookKeeperApp {
     };
 
     const handleConfirm = async () => {
-      const selected = [...modalList.querySelectorAll('input[type="checkbox"]:checked')].map(
+      const selected = [...pickerBox.querySelectorAll('input[type="checkbox"]:checked')].map(
         (cb) => cb.value
       );
       cleanup();
@@ -2065,9 +1697,6 @@ class BookKeeperApp {
       flowOwned.classList.add("is-hidden");
       flowNew.classList.remove("is-hidden");
       document.getElementById("existing-shelf-picker").classList.add("is-hidden");
-      this.state.checklistSearch = "";
-      const searchEl = document.getElementById("multi-shelf-search");
-      if (searchEl) searchEl.value = "";
       this.renderMultiShelfChecklist();
     }
   }
@@ -2105,6 +1734,14 @@ class BookKeeperApp {
         : categories.map((cat) => `<option value="${this.#escapeAttr(cat)}">${this.#escapeHtml(cat)}</option>`).join("");
 
     document.getElementById("export-single-shelf-select").innerHTML = optionsHtml;
+    const defaultSelect = document.getElementById("pref-default-shelf");
+    if (defaultSelect) {
+      defaultSelect.innerHTML = optionsHtml;
+      const selectedPref = this.#getPreferredShelf();
+      if (selectedPref && this.shelves.has(selectedPref)) {
+        defaultSelect.value = selectedPref;
+      }
+    }
 
     document.getElementById("pref-sound-toggle").checked = Boolean(this.prefs.soundEnabled);
     document.getElementById("pref-vibrate-toggle").checked = Boolean(this.prefs.vibrateEnabled);
@@ -2139,8 +1776,6 @@ class BookKeeperApp {
         );
       });
     });
-
-    this.renderSettingsThreeMenu();
   }
 
   renderMasterSearch(query) {
@@ -2522,7 +2157,6 @@ class BookKeeperApp {
     if (!this.findBookInShelf(category, book)) {
       shelf.books.push(this.#cloneBookRecord(book));
     }
-    shelf.updatedAt = Date.now();
     await this.repo.saveShelf(shelf);
     await this.#rememberShelf(category);
     this.renderDrawers();
@@ -2570,10 +2204,11 @@ class BookKeeperApp {
       return;
     }
 
+    const selectedText = targetCategories.map((c) => `"${c}"`).join(", ");
     const summary =
       addedTo.length > 0
         ? `"${book.title}" is now on: ${addedTo.map((c) => `"${c}"`).join(", ")}.`
-        : `"${book.title}" is already on your selected shelf / shelves.`;
+        : `"${book.title}" was already in ${selectedText}.`;
 
     this.openAlertModal("Shelves Updated!", summary, () => {
       this.navigate("scan");
