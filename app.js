@@ -19,7 +19,6 @@ const SPLASH_DURATION_MS = 2000;
 const BOOKSCOUTER_SEARCH_URL = "https://api.bookscouter.com/v4/search/new";
 
 const DEFAULT_PREFS = {
-  defaultShelf: "",
   lastUsedShelf: "",
   soundEnabled: true,
   vibrateEnabled: true,
@@ -347,20 +346,27 @@ class BookKeeperApp {
       // Ignore restricted localStorage
     }
     const storedDb = await this.repo.getPrefs();
-    return {
+    const merged = {
       ...DEFAULT_PREFS,
       ...(storedDb || {}),
       ...(storedLocal || {}),
     };
+    delete merged.defaultShelf;
+    return merged;
   }
 
   async #savePrefs() {
+    const cleanPrefs = {
+      lastUsedShelf: this.prefs.lastUsedShelf || "",
+      soundEnabled: Boolean(this.prefs.soundEnabled),
+      vibrateEnabled: Boolean(this.prefs.vibrateEnabled),
+    };
     try {
-      localStorage.setItem(PREFS_KEY, JSON.stringify(this.prefs));
+      localStorage.setItem(PREFS_KEY, JSON.stringify(cleanPrefs));
     } catch {
       // Ignore restricted localStorage
     }
-    await this.repo.savePrefs(this.prefs);
+    await this.repo.savePrefs(cleanPrefs);
   }
 
   async #rememberShelf(category) {
@@ -373,9 +379,6 @@ class BookKeeperApp {
   #getPreferredShelf() {
     if (this.prefs.lastUsedShelf && this.shelves.has(this.prefs.lastUsedShelf)) {
       return this.prefs.lastUsedShelf;
-    }
-    if (this.prefs.defaultShelf && this.shelves.has(this.prefs.defaultShelf)) {
-      return this.prefs.defaultShelf;
     }
     if (this.state.activeShelf && this.shelves.has(this.state.activeShelf)) {
       return this.state.activeShelf;
@@ -440,9 +443,34 @@ class BookKeeperApp {
     }
   }
 
+  #removeDefaultShelfControl(root) {
+    const defSelect = root?.querySelector("#pref-default-shelf");
+    if (!defSelect) return;
+
+    const labelEl =
+      root.querySelector('label[for="pref-default-shelf"]') ||
+      (defSelect.previousElementSibling?.tagName === "LABEL" ? defSelect.previousElementSibling : null);
+
+    if (labelEl) labelEl.remove();
+
+    const rowWrapper = defSelect.parentElement;
+    defSelect.remove();
+
+    if (
+      rowWrapper &&
+      rowWrapper.children.length === 0 &&
+      !rowWrapper.classList.contains("drawer-section") &&
+      !rowWrapper.classList.contains("drawer-body")
+    ) {
+      rowWrapper.remove();
+    }
+  }
+
   #ensureSettingsThreeMenuUi() {
     const rightDrawerBody = document.querySelector("#right-drawer .drawer-body");
     if (!rightDrawerBody) return;
+
+    this.#removeDefaultShelfControl(rightDrawerBody);
 
     let menuEl = document.getElementById("settings-three-menu");
     let subPanelEl = document.getElementById("settings-subpanel");
@@ -514,40 +542,87 @@ class BookKeeperApp {
       });
     }
 
-    // Explicitly route each control/container to its matching sub-panel so nothing leaks
-    const routeElementToPanel = (el, targetPanel) => {
-      if (!el || !targetPanel) return;
-      const section =
-        el.closest(".drawer-section") ||
-        el.parentElement;
+    // Move specific elements (and any immediately preceding label) without pulling mixed containers
+    const moveNodeWithLabel = (node, targetPanel) => {
+      if (!node || !targetPanel) return;
+      const prev = node.previousElementSibling;
       if (
-        section &&
-        section !== rightDrawerBody &&
-        section !== shelvesPanel &&
-        section !== prefsPanel &&
-        section !== dataPanel &&
-        section !== menuEl &&
-        section !== subPanelEl &&
-        !section.contains(menuEl) &&
-        !section.contains(subPanelEl)
+        prev &&
+        prev.tagName === "LABEL" &&
+        !targetPanel.contains(prev) &&
+        !prev.contains(menuEl) &&
+        !prev.contains(subPanelEl)
       ) {
-        targetPanel.appendChild(section);
-      } else if (!targetPanel.contains(el)) {
-        targetPanel.appendChild(el);
+        targetPanel.appendChild(prev);
+      }
+      targetPanel.appendChild(node);
+    };
+
+    const ensureSectionHeading = (targetPanel, headingText) => {
+      if (!targetPanel) return;
+      let heading = targetPanel.querySelector(".drawer-label[data-subpanel-heading]");
+      if (!heading) {
+        heading = document.createElement("div");
+        heading.className = "drawer-label";
+        heading.dataset.subpanelHeading = "true";
+        heading.textContent = headingText;
+        targetPanel.prepend(heading);
       }
     };
 
-    routeElementToPanel(document.getElementById("manage-shelves-list"), shelvesPanel);
-    routeElementToPanel(document.getElementById("btn-settings-new-shelf"), shelvesPanel);
+    ensureSectionHeading(shelvesPanel, "Manage Shelves");
+    moveNodeWithLabel(document.getElementById("manage-shelves-list"), shelvesPanel);
+    moveNodeWithLabel(document.getElementById("btn-settings-new-shelf"), shelvesPanel);
 
-    routeElementToPanel(document.getElementById("pref-default-shelf"), prefsPanel);
-    routeElementToPanel(document.getElementById("pref-sound-toggle"), prefsPanel);
-    routeElementToPanel(document.getElementById("pref-vibrate-toggle"), prefsPanel);
+    ensureSectionHeading(prefsPanel, "Scanner & App Preferences");
+    for (const toggleId of ["pref-sound-toggle", "pref-vibrate-toggle"]) {
+      const toggleEl = document.getElementById(toggleId);
+      if (!toggleEl) continue;
+      const toggleRow =
+        toggleEl.closest(".toggle-row, .pref-row, .checkbox-row") ||
+        (toggleEl.parentElement?.tagName === "LABEL" ? toggleEl.parentElement : null);
+      if (toggleRow) {
+        prefsPanel.appendChild(toggleRow);
+      } else {
+        moveNodeWithLabel(toggleEl, prefsPanel);
+      }
+    }
 
-    routeElementToPanel(document.getElementById("btn-export-full"), dataPanel);
-    routeElementToPanel(document.getElementById("btn-export-single"), dataPanel);
-    routeElementToPanel(document.getElementById("import-json-file"), dataPanel);
-    routeElementToPanel(document.getElementById("btn-clear-all-data"), dataPanel);
+    ensureSectionHeading(dataPanel, "Backup & Restore (JSON)");
+    moveNodeWithLabel(document.getElementById("btn-export-full"), dataPanel);
+    const exportSingleBtn = document.getElementById("btn-export-single");
+    const exportSingleSelect = document.getElementById("export-single-shelf-select");
+    if (exportSingleSelect && exportSingleBtn && exportSingleSelect.parentElement === exportSingleBtn.parentElement) {
+      const pairRow = exportSingleBtn.parentElement;
+      if (pairRow && pairRow !== rightDrawerBody && pairRow !== dataPanel && pairRow.children.length <= 3) {
+        dataPanel.appendChild(pairRow);
+      } else {
+        dataPanel.append(exportSingleSelect, exportSingleBtn);
+      }
+    } else {
+      moveNodeWithLabel(exportSingleSelect, dataPanel);
+      moveNodeWithLabel(exportSingleBtn, dataPanel);
+    }
+
+    const importFileInput = document.getElementById("import-json-file");
+    if (importFileInput) {
+      const importTrigger =
+        importFileInput.previousElementSibling?.tagName === "LABEL"
+          ? importFileInput.previousElementSibling
+          : rightDrawerBody.querySelector(`label[for="${importFileInput.id}"]`);
+      if (importTrigger) dataPanel.appendChild(importTrigger);
+      dataPanel.appendChild(importFileInput);
+    }
+    moveNodeWithLabel(document.getElementById("btn-clear-all-data"), dataPanel);
+
+    // Clean up any leftover empty .drawer-section nodes in rightDrawerBody
+    for (const sec of [...rightDrawerBody.querySelectorAll(":scope > .drawer-section")]) {
+      if (sec === menuEl || sec === subPanelEl) continue;
+      const hasInteractive = sec.querySelector("button, input, select, #manage-shelves-list");
+      if (!hasInteractive) {
+        sec.remove();
+      }
+    }
   }
 
   renderSettingsThreeMenu() {
@@ -1104,12 +1179,6 @@ class BookKeeperApp {
       e.target.value = "";
     });
 
-    document.getElementById("pref-default-shelf").addEventListener("change", async (e) => {
-      this.prefs.defaultShelf = e.target.value;
-      if (e.target.value) this.prefs.lastUsedShelf = e.target.value;
-      await this.#savePrefs();
-    });
-
     document.getElementById("pref-sound-toggle").addEventListener("change", async (e) => {
       this.prefs.soundEnabled = e.target.checked;
       await this.#savePrefs();
@@ -1408,7 +1477,6 @@ class BookKeeperApp {
     await this.repo.deleteShelf(cat);
     this.shelves.delete(cat);
     if (this.prefs.lastUsedShelf === cat) this.prefs.lastUsedShelf = "";
-    if (this.prefs.defaultShelf === cat) this.prefs.defaultShelf = "";
     if (this.state.activeShelf === cat) {
       this.state.activeShelf = this.#getPreferredShelf();
     }
@@ -1963,12 +2031,6 @@ class BookKeeperApp {
         : categories.map((cat) => `<option value="${this.#escapeAttr(cat)}">${this.#escapeHtml(cat)}</option>`).join("");
 
     document.getElementById("export-single-shelf-select").innerHTML = optionsHtml;
-    const defaultSelect = document.getElementById("pref-default-shelf");
-    defaultSelect.innerHTML = optionsHtml;
-    const selectedPref = this.#getPreferredShelf();
-    if (selectedPref && this.shelves.has(selectedPref)) {
-      defaultSelect.value = selectedPref;
-    }
 
     document.getElementById("pref-sound-toggle").checked = Boolean(this.prefs.soundEnabled);
     document.getElementById("pref-vibrate-toggle").checked = Boolean(this.prefs.vibrateEnabled);
